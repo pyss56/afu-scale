@@ -98,6 +98,9 @@ class AfuScaleCoordinator:
         self._connect_lock = asyncio.Lock()
         self._task: asyncio.Task | None = None
         self._shutdown = False
+        # 连接开关：False 时断开连接并停止重连，把秤释放给阿福 App
+        self.enabled = True
+        self.enabled_entity = None
         self.entities: dict[str, AfuSensor] = {}
 
         # 测量中状态：收到有效数据包置 True，无数据超时后置 False
@@ -123,9 +126,52 @@ class AfuScaleCoordinator:
     def register_entity(self, key: str, entity: AfuSensor) -> None:
         self.entities[key] = entity
 
+    def _set_enabled_state(self, value: bool) -> None:
+        if self.enabled_entity is not None:
+            self.enabled_entity.async_update_state(value)
+
+    async def async_set_enabled(self, enabled: bool) -> None:
+        """打开/关闭蓝牙连接。
+
+        关闭时立即取消重连任务并断开 GATT 连接，把秤释放给阿福 App；
+        打开时恢复重连循环。
+        """
+        if enabled == self.enabled:
+            self._set_enabled_state(enabled)
+            return
+        self.enabled = enabled
+        if enabled:
+            self._shutdown = False
+            if self._task is None or self._task.done():
+                self._task = asyncio.create_task(self._run())
+        else:
+            self._shutdown = True
+            task = self._task
+            self._task = None
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+            if self._client is not None:
+                try:
+                    await self._client.disconnect()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._client = None
+            if self._idle_handle is not None:
+                self._idle_handle.cancel()
+                self._idle_handle = None
+            self._set_measuring(False)
+        self._set_enabled_state(enabled)
+
     def start(self) -> None:
+        if not self.enabled:
+            return
         self._shutdown = False
-        self._task = asyncio.create_task(self._run())
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._run())
 
     async def stop(self) -> None:
         self._shutdown = True
@@ -135,15 +181,19 @@ class AfuScaleCoordinator:
                 await self._task
             except asyncio.CancelledError:
                 pass
+            self._task = None
         if self._client:
             try:
                 await self._client.disconnect()
             except Exception:  # noqa: BLE001
                 pass
             self._client = None
+        if self._idle_handle is not None:
+            self._idle_handle.cancel()
+            self._idle_handle = None
 
     async def _run(self) -> None:
-        while not self._shutdown:
+        while not self._shutdown and self.enabled:
             try:
                 await self._connect_and_listen()
             except asyncio.CancelledError:
@@ -179,7 +229,7 @@ class AfuScaleCoordinator:
         try:
             await self._subscribe(client)
             # 保持连接；断开会话自然结束，回到重连循环
-            while client.is_connected and not self._shutdown:
+            while client.is_connected and not self._shutdown and self.enabled:
                 await asyncio.sleep(5)
         finally:
             self._client = None
