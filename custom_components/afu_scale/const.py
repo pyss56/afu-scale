@@ -26,3 +26,10 @@ HANDSHAKE = bytes([0xFD, 0x37, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x37])
 CONNECT_TIMEOUT = 30
 CONNECT_ATTEMPTS = 3
 RECONNECT_DELAY = 30
+
+# 多用户档案
+CONF_PROFILES = "profiles"
+AUTO_USER_LABEL = "自动识别"
+UNKNOWN_USER_LABEL = "未识别"
+# 自动匹配体重容差（kg）：测量体重与档案参考体重之差在该范围内才算候选
+AUTO_MATCH_TOLERANCE_KG = 8.0

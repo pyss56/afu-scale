@@ -22,6 +22,23 @@
       "error": {
         "invalid_mac": "MAC 地址格式无效，应为 AA:BB:CC:DD:EE:FF"
       }
+    },
+    "options": {
+      "step": {
+        "init": {
+          "title": "家庭成员档案",
+          "description": "以 JSON 数组维护成员档案：name 姓名、height_cm 身高(cm)、sex 性别(male/female)、age 年龄、ref_weight 参考体重(kg，用于自动匹配，不确定可填 null)。 {error_detail}",
+          "data": {
+            "profiles_json": "成员档案 (JSON)"
+          },
+          "data_description": {
+            "profiles_json": "修改后保存，集成会自动重载；ref_weight 为 null 的成员只能手动选择"
+          }
+        }
+      },
+      "error": {
+        "invalid_profiles": "档案格式有误，请检查下方提示"
+      }
     }
   },
   "en": {

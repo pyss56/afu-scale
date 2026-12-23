@@ -3,7 +3,8 @@
 负责：
   - 通过 HA 蓝牙集成（含 ESP32 蓝牙代理）获取可连接设备
   - 主动连接体脂秤，订阅 0xFFB2 通知
-  - 解析 0xAC 报文（体重/稳定/阻抗），并计算 BIA 指标
+  - 解析 0xAC 报文（体重/稳定/阻抗），按档案计算 BIA 指标
+  - 多用户：手动选择称重人，或按参考体重自动匹配；每人一套实体
   - 连接断开后自动重连
 
 """
@@ -12,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from typing import TYPE_CHECKING
 
@@ -25,6 +27,8 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    AUTO_MATCH_TOLERANCE_KG,
+    AUTO_USER_LABEL,
     CONNECT_ATTEMPTS,
     CONNECT_TIMEOUT,
     DOMAIN,
@@ -34,6 +38,7 @@ from .const import (
     RECONNECT_DELAY,
     SERVICE_UUID,
     STABLE_FLAG,
+    UNKNOWN_USER_LABEL,
     WRITE_CHAR_UUID,
 )
 
@@ -41,6 +46,72 @@ if TYPE_CHECKING:
     from .sensor import AfuSensor
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _make_slug(name: str, used: set[str]) -> str:
+    """生成稳定且唯一的档案标识（英文名直接用，中文名回退 userN）。"""
+    base = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "user"
+    slug = base
+    n = 2
+    while slug in used:
+        slug = f"{base}_{n}"
+        n += 1
+    used.add(slug)
+    return slug
+
+
+def normalize_profiles(raw_profiles, fallback: dict | None = None) -> list[dict]:
+    """把配置里的 profiles 列表规范化；为空时回退到单档案（旧版配置）。"""
+    profiles: list[dict] = []
+    used: set[str] = set()
+    for item in raw_profiles or []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        if not name:
+            continue
+        try:
+            height_cm = float(item.get("height_cm"))
+            age = int(item.get("age"))
+        except (TypeError, ValueError):
+            continue
+        if not (50 <= height_cm <= 250 and 1 <= age <= 120):
+            continue
+        sex = str(item.get("sex") or "male").lower()
+        if sex not in ("male", "female"):
+            sex = "male"
+        ref_weight = None
+        raw_ref = item.get("ref_weight")
+        if raw_ref not in (None, ""):
+            try:
+                ref_weight = float(raw_ref)
+            except (TypeError, ValueError):
+                ref_weight = None
+            if ref_weight is not None and not (2 <= ref_weight <= 300):
+                ref_weight = None
+        profiles.append(
+            {
+                "name": name,
+                "slug": _make_slug(name, used),
+                "height_cm": height_cm,
+                "sex": sex,
+                "age": age,
+                "ref_weight": ref_weight,
+            }
+        )
+    if not profiles:
+        fallback = fallback or {}
+        profiles.append(
+            {
+                "name": "默认",
+                "slug": "default",
+                "height_cm": float(fallback.get("height_cm", 175)),
+                "sex": str(fallback.get("sex", "male")).lower(),
+                "age": int(fallback.get("age", 29)),
+                "ref_weight": None,
+            }
+        )
+    return profiles
 
 
 def parse_packet(data: bytes):
@@ -87,12 +158,18 @@ class AfuScaleCoordinator:
     """管理与体脂秤的 BLE 连接并分发测量数据。"""
 
     def __init__(self, hass: HomeAssistant, address: str, height_cm: float,
-                 sex: str, age: int) -> None:
+                 sex: str, age: int, profiles: list[dict] | None = None) -> None:
         self.hass = hass
         self.address = address
-        self.height_cm = height_cm
-        self.male = sex == "male"
-        self.age = age
+        self.profiles = normalize_profiles(
+            profiles,
+            {"height_cm": height_cm, "sex": sex, "age": age},
+        )
+        self.primary_profile = self.profiles[0]
+        # 兼容旧字段
+        self.height_cm = self.primary_profile["height_cm"]
+        self.male = self.primary_profile["sex"] == "male"
+        self.age = self.primary_profile["age"]
 
         self._client: BleakClient | None = None
         self._connect_lock = asyncio.Lock()
@@ -103,6 +180,18 @@ class AfuScaleCoordinator:
         self.enabled_entity = None
         self.entities: dict[str, AfuSensor] = {}
 
+        # 多用户：手动选择的档案 slug（None 表示自动识别）
+        self.selected_slug: str | None = None
+        # 本次称重会话已归属的档案（None 表示未识别）
+        self._session_resolved = False
+        self._session_user: dict | None = None
+        self._session_manual = False
+        self.last_user_label: str | None = None
+        self.user_entities: dict[str, dict[str, AfuSensor]] = {}
+        self.user_timestamp_entities: dict[str, AfuSensor] = {}
+        self.last_user_entity = None
+        self.user_select_entity = None
+
         # 测量中状态：收到有效数据包置 True，无数据超时后置 False
         self.measuring = False
         self._last_data_at: float = 0.0
@@ -111,6 +200,51 @@ class AfuScaleCoordinator:
         self.charging_entity = None
         self.raw_data_entity = None
 
+    # ------------------------------------------------------------------ 多用户
+    def profile_by_slug(self, slug: str | None) -> dict | None:
+        for p in self.profiles:
+            if p["slug"] == slug:
+                return p
+        return None
+
+    def profile_by_name(self, name: str | None) -> dict | None:
+        for p in self.profiles:
+            if p["name"] == name:
+                return p
+        return None
+
+    def match_profile(self, weight_kg: float) -> dict | None:
+        """按参考体重自动匹配档案：容差内取差值最小者，无候选返回 None。"""
+        best: dict | None = None
+        best_diff: float | None = None
+        for p in self.profiles:
+            ref = p.get("ref_weight")
+            if ref is None:
+                continue
+            diff = abs(weight_kg - ref)
+            if diff <= AUTO_MATCH_TOLERANCE_KG and (best_diff is None or diff < best_diff):
+                best, best_diff = p, diff
+        return best
+
+    @callback
+    def set_selected_user(self, label: str | None) -> None:
+        """设置称重人：传档案名或 None/自动识别 表示自动匹配。"""
+        if not label or label == AUTO_USER_LABEL:
+            self.selected_slug = None
+        else:
+            prof = self.profile_by_name(label)
+            self.selected_slug = prof["slug"] if prof else None
+        if self.user_select_entity is not None:
+            self.user_select_entity.async_update_state(self.selected_label())
+
+    def selected_label(self) -> str:
+        prof = self.profile_by_slug(self.selected_slug)
+        return prof["name"] if prof else AUTO_USER_LABEL
+
+    def register_user_entity(self, slug: str, key: str, entity: AfuSensor) -> None:
+        self.user_entities.setdefault(slug, {})[key] = entity
+
+    # ------------------------------------------------------------------ 状态
     def _set_measuring(self, value: bool) -> None:
         if self.measuring == value:
             return
@@ -249,6 +383,25 @@ class AfuScaleCoordinator:
         await client.start_notify(NOTIFY_CHAR_UUID, self._on_notify)
         _LOGGER.debug("AFU Scale: 已订阅 0xFFB2 通知")
 
+    def _resolve_session_user(self, weight_kg: float) -> dict | None:
+        """为本次称重会话确定归属档案（一次会话只判定一次）。"""
+        if self._session_resolved:
+            return self._session_user
+        self._session_resolved = True
+        if self.selected_slug:
+            prof = self.profile_by_slug(self.selected_slug)
+            self._session_user = prof
+            self._session_manual = prof is not None
+            if prof is not None:
+                # 手动选择只对本次称重生效，完成后回到自动识别
+                self.selected_slug = None
+                if self.user_select_entity is not None:
+                    self.user_select_entity.async_update_state(AUTO_USER_LABEL)
+        else:
+            self._session_user = self.match_profile(weight_kg)
+            self._session_manual = False
+        return self._session_user
+
     def _on_notify(self, _characteristic, data: bytes) -> None:
         """bleak 通知回调（在事件循环中调用）。"""
         if self.raw_data_entity is not None:
@@ -266,7 +419,8 @@ class AfuScaleCoordinator:
         if self._idle_handle is not None:
             self._idle_handle.cancel()
         self._idle_handle = self.hass.loop.call_later(15, self._idle_timeout)
-        values = self._compute_bia(weight_kg, impedance)
+
+        values = self._compute_bia(self.primary_profile, weight_kg, impedance)
         values["weight"] = weight_kg
         values["stable"] = 1.0 if is_stable else 0.0
         values["impedance"] = impedance
@@ -278,31 +432,58 @@ class AfuScaleCoordinator:
             if key in values:
                 entity.async_update_state(values[key])
 
+        # 稳定读数时按档案归属，更新该用户的一套实体
+        if is_stable:
+            user = self._resolve_session_user(weight_kg)
+            if user is not None:
+                user_values = self._compute_bia(user, weight_kg, impedance)
+                user_values["weight"] = weight_kg
+                user_values["impedance"] = impedance
+                user_values["timestamp"] = values["timestamp"]
+                for key, entity in self.user_entities.get(user["slug"], {}).items():
+                    if key in user_values:
+                        entity.async_update_state(user_values[key])
+                ts_entity = self.user_timestamp_entities.get(user["slug"])
+                if ts_entity is not None:
+                    ts_entity.async_update_state(values["timestamp"])
+                label = user["name"]
+            else:
+                label = UNKNOWN_USER_LABEL
+            self.last_user_label = label
+            if self.last_user_entity is not None:
+                self.last_user_entity.async_update_state(label)
+
     def _idle_timeout(self) -> None:
-        """连续 15 秒无新数据时，把"测量中"置 False。"""
+        """连续 15 秒无新数据时，把"测量中"置 False 并结束本次会话归属。"""
         self._idle_handle = None
         if time.monotonic() - self._last_data_at >= 15:
             self._set_measuring(False)
+            self._session_resolved = False
+            self._session_user = None
+            self._session_manual = False
 
-    def _compute_bia(self, weight_kg: float, impedance: float) -> dict[str, float]:
-        """BIA 身体指标计算"""
-        if self.height_cm <= 0:
+    def _compute_bia(self, profile: dict, weight_kg: float, impedance: float) -> dict[str, float]:
+        """BIA 身体指标计算（按档案的身高/性别/年龄）。"""
+        height_cm = profile.get("height_cm") or 0
+        if height_cm <= 0:
             return {}
-        height_m = self.height_cm / 100.0
+        male = profile.get("sex") == "male"
+        age = profile.get("age") or 30
+        height_m = height_cm / 100.0
         bmi = weight_kg / (height_m * height_m)
 
         if impedance > 0:
-            if self.male:
-                fat = 0.18 * bmi + 0.012 * self.age + 0.018 * impedance - 3.2
+            if male:
+                fat = 0.18 * bmi + 0.012 * age + 0.018 * impedance - 3.2
             else:
-                fat = 0.26 * bmi + 0.011 * self.age + 0.020 * impedance - 2.5
+                fat = 0.26 * bmi + 0.011 * age + 0.020 * impedance - 2.5
         else:
-            sex_offset = -10.8 if self.male else 0.0
-            fat = 1.20 * bmi + 0.23 * self.age + sex_offset - 5.4
+            sex_offset = -10.8 if male else 0.0
+            fat = 1.20 * bmi + 0.23 * age + sex_offset - 5.4
         fat = max(5.0, min(55.0, fat))
 
         water = max(35.0, min(75.0, 69.7 - fat * 0.55))
-        bone = max(1.5, min(5.5, weight_kg * (0.047 if self.male else 0.040)))
+        bone = max(1.5, min(5.5, weight_kg * (0.047 if male else 0.040)))
         protein = max(10.0, min(24.0, 16.0 + (water - 50.0) * 0.12))
         muscle = max(0.0, weight_kg * (1.0 - fat / 100.0) - bone)
 
