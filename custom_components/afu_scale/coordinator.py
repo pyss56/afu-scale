@@ -33,6 +33,7 @@ from .const import (
     CONNECT_TIMEOUT,
     DOMAIN,
     HANDSHAKE,
+    MEASURE_MODE,
     NOTIFY_CHAR_UUID,
     PACKET_MAGIC,
     RECONNECT_DELAY,
@@ -123,9 +124,10 @@ def parse_packet(data: bytes):
         ac 29 80 68 f4 56 02 00 05 40 00 64 00 00 00 00 00 29 d5 1b
       [0]  0xAC 魔数
       [1]  device_type
+      [2]  状态字节：bit7=1（0x80）表示读数已锁定/稳定，否则为称重中的瞬时抖动值
       [3]  体重高位 (-0x68 偏移，0x68 为状态位)
       [4:6] 体重中低位
-      [6]  0x02 表示测量/锁定稳定（IC 协议中即 mode 字节）
+      [6]  模式字节（0x02=测量/锁定模式，整个称重过程不变）
       [7]  mode==1 时的电量字节（bit7=充电中，低 7 位=电量%）
       [8:10] 阻抗 (Big Endian)
       [11] mode==2 时的电量字节（4 字节 support_funs 之后，bit7=充电中，低 7 位=电量%）
@@ -136,7 +138,7 @@ def parse_packet(data: bytes):
     if raw_weight < 0:
         return None
     weight_kg = raw_weight / 1000.0
-    is_stable = data[6] == STABLE_FLAG
+    is_stable = bool(data[2] & STABLE_FLAG)
     impedance = (data[8] << 8) | data[9]
     # 过滤无效读数：体重<=0（称重结束）或阻抗过低（人已离开）
     if weight_kg <= 0.0 or impedance < 500.0:
@@ -144,7 +146,7 @@ def parse_packet(data: bytes):
     battery = None
     charging = False
     # 电量位置取决于 mode 字节：1 在 data[7]，2 在 data[11]
-    idx = 11 if data[6] == 0x02 else 7
+    idx = 11 if data[6] == MEASURE_MODE else 7
     if len(data) > idx:
         raw = data[idx] & 0xFF
         level = raw & 0x7F
@@ -453,6 +455,13 @@ class AfuScaleCoordinator:
         """bleak 通知回调（在事件循环中调用）。"""
         if self.raw_data_entity is not None:
             self.raw_data_entity.async_update_state(data.hex(" "))
+        # 测量结束帧（data[2]=0x02 且 mode=0）：结束本次会话，允许紧接着再称一次
+        if (len(data) >= 7 and data[0] == PACKET_MAGIC
+                and data[2] == MEASURE_MODE and data[6] == 0):
+            self._session_resolved = False
+            self._session_user = None
+            self._session_manual = False
+            return
         parsed = parse_packet(bytes(data))
         if parsed is None:
             return

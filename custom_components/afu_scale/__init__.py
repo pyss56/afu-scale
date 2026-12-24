@@ -38,6 +38,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if hass.http is not None:
         async_register_view(hass, db)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    # 启动时以库中最新一条为准刷新实体，避免 RestoreEntity 恢复出过期/已勘误的数值
+    coordinator.async_refresh_from_db()
     coordinator.start()
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
