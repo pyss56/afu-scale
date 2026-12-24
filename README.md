@@ -88,6 +88,14 @@ HACS → 自定义存储库 → 填入仓库地址 https://github.com/carl-chang
 
 另提供只读 HTTP 接口 `GET /api/afu_scale/data?days=30` 供自绘曲线页读取。
 
+## 侧边栏面板
+
+集成自带体脂秤曲线页面（`custom_components/afu_scale/frontend/`），安装并启用集成后会在 HA 侧边栏自动出现 **「体脂秤曲线」** 面板（路径 `/scale-curves`），无需手工复制 `www` 文件或配置 `panel_custom`：
+
+- 页面：`/afu_scale_static/scale.html`（由集成注册静态目录提供）
+- 面板包装：`/afu_scale_static/afu-scale-panel.js`（通过 `panel_custom` 注册，与 HA 共享登录态）
+- 集成卸载（或最后一个配置条目删除）时自动移除该面板；多条目重载时自动更新面板注册
+
 ## 常见用法
 
 ### 自动化：测量完成通知

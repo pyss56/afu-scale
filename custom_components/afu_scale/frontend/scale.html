@@ -1,0 +1,522 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>体脂秤 · 个人曲线</title>
+<link rel="icon" type="image/x-icon" href="/local/favicon.ico?v=1">
+<style>
+:root{
+  --bg:#f3efe9; --card:rgba(255,255,255,.78); --card-solid:#fbfaf7; --ink:#3b3630;
+  --sub:#a49c90; --line:rgba(120,105,85,.14); --accent:#c8a878; --shadow:0 10px 30px rgba(90,74,52,.09),0 2px 6px rgba(90,74,52,.05);
+  --up:#d06a5a; --down:#5f9e77; --good:#5f9e77; --warn:#c98b3f; --bad:#c06a5a;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;min-height:100%;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;background:var(--bg);color:var(--ink)}
+button{font:inherit;color:inherit;cursor:pointer}
+.wrap{max-width:960px;margin:0 auto;padding:16px 14px 40px}
+.hd{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;flex-wrap:wrap}
+.hd h1{font-size:21px;margin:0;font-weight:700;letter-spacing:.4px;display:flex;align-items:center;gap:9px}
+/* 左上角导航按钮：与 3D 户型页 .navbtn 样式保持一致 */
+.hd h1 .navbtn{display:flex;align-items:center;justify-content:center;width:34px;height:34px;flex:none;
+  padding:0;border:1px solid var(--line);border-radius:9px;background:rgba(255,255,255,.72);
+  color:#6b6358;cursor:pointer;transition:background .18s,color .18s}
+.hd h1 .navbtn svg{width:16px;height:16px;display:block}
+.hd h1 .navbtn:hover,.hd h1 .navbtn.on{background:#f3e7d2;color:#8a6a2f}
+.hd .meta{font-size:11px;color:var(--sub);display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;background:var(--card);border:1px solid var(--line);font-size:11px;color:#6b6358;box-shadow:0 1px 5px rgba(90,74,52,.05)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--good);flex:none}
+.dot.off{background:var(--bad)}
+.tabs{display:flex;gap:6px;margin-bottom:16px;background:rgba(255,255,255,.55);padding:5px;border-radius:14px;border:1px solid var(--line)}
+.tabs button{flex:1;border:0;background:transparent;border-radius:10px;padding:9px 6px;font-size:13px;font-weight:600;color:#7b7266;transition:all .2s;white-space:nowrap}
+.tabs button.on{background:#fff;color:var(--ink);box-shadow:0 2px 8px rgba(90,74,52,.10)}
+.tabs button .cdot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;vertical-align:middle}
+.grid{display:grid;gap:13px}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.card{background:var(--card);backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,.75);border-radius:18px;box-shadow:var(--shadow);padding:15px 16px}
+.card h2{margin:0 0 12px;font-size:13px;font-weight:700;color:#6b6358;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.card h2 small{font-size:10px;font-weight:500;color:var(--sub)}
+.hero{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.big{font-size:52px;font-weight:800;line-height:1;letter-spacing:-1px;font-variant-numeric:tabular-nums}
+.big .u{font-size:17px;font-weight:600;color:var(--sub);margin-left:4px}
+.bmi{margin-top:9px;display:flex;align-items:center;gap:8px;font-size:11px;color:var(--sub)}
+.bmi .tag{padding:2px 8px;border-radius:7px;font-weight:700;font-size:10px}
+.delta{font-size:12px;font-weight:700;padding:5px 10px;border-radius:9px;display:inline-flex;align-items:center;gap:4px}
+.delta.up{color:var(--up);background:rgba(208,106,90,.1)}
+.delta.down{color:var(--down);background:rgba(95,158,119,.12)}
+.delta.flat{color:var(--sub);background:rgba(120,105,85,.08)}
+.figwrap{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.fig{width:120px;height:210px;flex:none}
+.legend{flex:1;min-width:130px;display:flex;flex-direction:column;gap:7px}
+.leg{display:flex;align-items:center;gap:8px;font-size:11.5px}
+.leg .sw{width:11px;height:11px;border-radius:3px;flex:none}
+.leg .nm{color:#6b6358;flex:1}
+.leg .val{font-weight:700;font-variant-numeric:tabular-nums;color:var(--ink)}
+.leg .pc{color:var(--sub);font-size:10px;min-width:36px;text-align:right}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+.stat{background:rgba(255,255,255,.6);border:1px solid var(--line);border-radius:13px;padding:10px 11px}
+.stat .k{font-size:10px;color:var(--sub);margin-bottom:4px}
+.stat .v{font-size:18px;font-weight:800;font-variant-numeric:tabular-nums;letter-spacing:-.3px}
+.stat .v .u{font-size:10px;font-weight:600;color:var(--sub);margin-left:2px}
+.chart{width:100%;height:auto;display:block;overflow:visible}
+.empty{text-align:center;color:var(--sub);font-size:12px;padding:26px 8px}
+.ctrl{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.sel{display:flex;gap:5px;flex-wrap:wrap}
+.sel button{border:1px solid var(--line);background:rgba(255,255,255,.7);border-radius:10px;padding:7px 12px;font-size:12px;font-weight:600;color:#6b6358;transition:all .18s}
+.sel button.on{background:var(--accent);color:#fff;border-color:var(--accent);box-shadow:0 2px 8px rgba(168,134,82,.3)}
+.sw{display:inline-flex;align-items:center;gap:8px;font-size:12px;color:#6b6358;cursor:pointer;user-select:none}
+.sw .track{width:40px;height:23px;border-radius:999px;background:var(--sub);position:relative;transition:background .2s;flex:none}
+.sw .track::after{content:"";position:absolute;top:3px;left:3px;width:17px;height:17px;border-radius:50%;background:#fff;transition:transform .2s;box-shadow:0 1px 4px rgba(0,0,0,.2)}
+.sw.on .track{background:var(--good)}
+.sw.on .track::after{transform:translateX(17px)}
+.note{font-size:10.5px;color:var(--sub);line-height:1.5;margin-top:10px}
+.recs{display:flex;flex-direction:column;gap:6px}
+.rec{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:11px;background:rgba(255,255,255,.55)}
+.rec-more{margin-top:8px;width:100%;border:1px dashed rgba(168,134,82,.45);background:rgba(255,255,255,.5);color:#8a6a2f;border-radius:10px;padding:8px 10px;font-size:11.5px;font-weight:600;text-align:center}
+.rec-more:active{transform:scale(.99)}
+.rec .rt{font-size:11px;color:var(--sub);white-space:nowrap;font-variant-numeric:tabular-nums}
+.rec .rv{flex:1;font-size:12px;color:var(--ink);font-variant-numeric:tabular-nums}
+.rec .rv b{font-size:14px}
+.rec .del{border:1px solid rgba(192,106,90,.35);background:rgba(192,106,90,.08);color:var(--bad);border-radius:9px;padding:5px 10px;font-size:11px;font-weight:600}
+.rec .del:active{transform:scale(.96)}
+.cfgrows{display:flex;flex-direction:column;gap:9px}
+.cfgrow{display:grid;grid-template-columns:1.2fr .8fr .8fr .7fr 1fr auto;gap:7px;align-items:end;padding:10px;border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.55)}
+.cfgfield{display:flex;flex-direction:column;gap:4px;min-width:0}
+.cfgfield label{font-size:10px;color:var(--sub)}
+.cfgfield input,.cfgfield select{width:100%;min-width:0;border:1px solid var(--line);background:#fff;border-radius:8px;padding:7px 8px;font:inherit;font-size:12px;color:var(--ink)}
+.cfgfield input:focus,.cfgfield select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 2px rgba(200,168,120,.22)}
+.cfgdel{border:1px solid rgba(192,106,90,.35);background:rgba(192,106,90,.08);color:var(--bad);border-radius:8px;padding:7px 9px;font-size:11px;font-weight:600;white-space:nowrap}
+.cfgbar{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+.cfgadd{flex:1;border:1px dashed rgba(168,134,82,.5);background:rgba(255,255,255,.6);color:#8a6a2f;border-radius:10px;padding:9px 12px;font-size:12px;font-weight:600}
+.cfgsave{flex:1;border:0;background:var(--accent);color:#fff;border-radius:10px;padding:9px 12px;font-size:12px;font-weight:700;box-shadow:0 2px 8px rgba(168,134,82,.28)}
+.cfgsave:active,.cfgadd:active,.cfgdel:active{transform:scale(.98)}
+.cfgmsg{font-size:11px;margin-top:9px;min-height:15px}
+.cfgmsg.err{color:var(--bad)}
+.cfgmsg.ok{color:var(--good)}
+.mini-tabs{display:flex;gap:4px;flex:none}
+.mini-tabs button{border:1px solid var(--line);background:rgba(255,255,255,.7);border-radius:8px;padding:4px 8px;font-size:11px;font-weight:600;color:#6b6358;white-space:nowrap}
+.mini-tabs button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+.ttl{display:flex;flex-direction:column;gap:2px;min-width:0}
+.ttl b{font-size:13px;white-space:nowrap;color:#6b6358}
+.ttl small{font-size:10px;color:var(--sub);font-weight:500;white-space:nowrap}
+.demo{background:#fdf3df;border:1px solid #f0d9a8;color:#9a7326;padding:7px 12px;border-radius:10px;font-size:11px;margin-bottom:12px}
+@media(max-width:640px){
+  .g2,.g3{grid-template-columns:1fr}
+  .big{font-size:44px}
+  .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .wrap{padding:12px 10px 32px}
+  .tabs button{font-size:12px;padding:9px 3px}
+  .cfgrow{grid-template-columns:1fr 1fr}
+  .cfgrow .cfgfield:first-child{grid-column:1/3}
+  .cfgdel{grid-column:1/3}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hd">
+    <h1><button class="navbtn" id="navBtn" type="button" title="其他页面" aria-label="打开导航菜单" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>体脂秤 · 个人曲线</h1>
+    <div class="meta">
+      <span class="pill" id="lastUser"><span class="dot"></span>最近：<b>—</b></span>
+      <span class="pill" id="battery">电量 —</span>
+    </div>
+  </div>
+  <div id="demoBanner" class="demo" style="display:none">演示数据模式（未连接到 HA，显示虚构示例）</div>
+  <div class="tabs" id="tabs"></div>
+  <div id="body"></div>
+</div>
+<script>
+(function(){
+"use strict";
+var COLORS=["#4f7fb8","#d47a95","#6fa07a","#c98b3f","#8f83b8"];
+var state={}, P={}, HIST={}, cur="overview", selUser="自动识别", connected=true, demo=false, chartMode="delta", recOpen={}, cfgNote={text:"",err:false};
+
+/* ---------- 鉴权 ---------- */
+var TOKEN="";
+(function(){ try{ TOKEN=new URLSearchParams(location.search).get("at")||""; }catch(e){} })();
+function readLocal(){ try{ var h=JSON.parse(localStorage.getItem("hassTokens")||"{}"); if(h&&h.access_token)return h.access_token; }catch(e){} return localStorage.getItem("ha_token")||""; }
+if(!TOKEN) TOKEN=readLocal();
+window.addEventListener("message",function(ev){
+  if(ev.origin!==location.origin) return;
+  if(ev.data&&ev.data.type==="ha-auth"&&ev.data.token){ TOKEN=ev.data.token; try{localStorage.setItem("ha_token",TOKEN);}catch(e){} refresh(); }
+});
+function headers(){ var h={}; if(TOKEN) h["Authorization"]="Bearer "+TOKEN; return h; }
+function api(path){ return fetch(path,{headers:headers()}).then(function(r){ if(!r.ok) throw new Error("HTTP "+r.status); return r.json(); }); }
+
+/* ---------- 实体解析（仅全局控制实体） ---------- */
+function findEid(suffix,domain){
+  var keys=Object.keys(state);
+  for(var i=0;i<keys.length;i++){ var k=keys[i]; if(k.split(".")[0]===domain&&k.endsWith(suffix)) return k; }
+  return null;
+}
+var EID={};
+function buildEidMap(){
+  EID.sel=findEid("cheng_zhong_ren","select");
+  EID.sw=findEid("lian_jie_kai_guan","switch");
+  EID.lastUser=findEid("zui_jin_cheng_zhong_ren","sensor");
+  EID.battery=findEid("dian_liang","sensor");
+  EID.measuring=findEid("ce_liang_zhong","binary_sensor");
+}
+function sv(eid){ return eid&&state[eid]?state[eid].state:null; }
+function num(eid){ var v=sv(eid); if(v==null||v==="unknown"||v==="unavailable")return null; var n=parseFloat(v); return isNaN(n)?null:n; }
+
+function applyProfiles(list){
+  P={};
+  (list||[]).forEach(function(prof,i){
+    var name=prof.profile_name, hex=COLORS[i%COLORS.length];
+    P[name]={name:name,hex:hex,color:"color:"+hex,h:prof.height_cm,sex:prof.sex,age:prof.age,ref:prof.ref_weight};
+  });
+}
+function toPoints(rows,field){
+  return (rows||[]).filter(function(m){return m[field]!=null;}).map(function(m){
+    return {last_updated:m.ts,state:String(m[field])};
+  });
+}
+function latestOf(name){ var a=HIST[name]||[]; return a.length?a[a.length-1]:null; }
+
+/* ---------- 演示数据 ---------- */
+function makeDemo(){
+  demo=true; document.getElementById("demoBanner").style.display="block";
+  applyProfiles([{profile_name:"Alice",height_cm:175,sex:"male",age:30,ref_weight:70},
+                 {profile_name:"Bob",height_cm:165,sex:"female",age:28,ref_weight:55},
+                 {profile_name:"Carol",height_cm:150,sex:"female",age:10,ref_weight:null}]);
+  EID.sel="select.afu_ti_zhi_cheng_cheng_zhong_ren";
+  EID.sw="switch.afu_ti_zhi_cheng_lian_jie_kai_guan";
+  EID.lastUser="sensor.afu_ti_zhi_cheng_zui_jin_cheng_zhong_ren";
+  EID.battery="sensor.afu_ti_zhi_cheng_dian_liang";
+  state[EID.sel]={state:"自动识别"}; state[EID.sw]={state:"on"};
+  state[EID.lastUser]={state:"Alice"}; state[EID.battery]={state:"85"};
+  var demoVals={Alice:{weight:70.2,bmi:22.9,body_fat:18.2,water:57.4,muscle:50.1,protein:17.1,bone:3.05,impedance:650},
+                Bob:{weight:55.4,bmi:20.3,body_fat:26.8,water:53.2,muscle:36.4,protein:16.4,bone:2.24,impedance:610},
+                Carol:{weight:40.6,bmi:18.0,body_fat:21.5,water:59.0,muscle:27.8,protein:17.3,bone:2.02,impedance:690}};
+  HIST={}; var now=Date.now();
+  Object.keys(demoVals).forEach(function(name,i){
+    var arr=[], base=demoVals[name].weight;
+    for(var d=20;d>=0;d--){
+      var t=new Date(now-d*86400000).toISOString();
+      var w=base+Math.sin(d*0.7+name.length)*1.1+(20-d)*-0.02;
+      arr.push(Object.assign({},demoVals[name],{ts:t,weight:Number(w.toFixed(2)),person:name}));
+    }
+    HIST[name]=arr;
+  });
+}
+
+/* ---------- 拉数据 ---------- */
+function loadStates(){ return api("/api/states").then(function(list){ state={}; list.forEach(function(s){state[s.entity_id]=s;}); buildEidMap(); connected=sv(EID.sw)!=="off"; selUser=sv(EID.sel)||"自动识别"; }); }
+function loadData(){
+  return api("/api/afu_scale/data?days=30").then(function(d){
+    applyProfiles(d.current_profiles||[]);
+    HIST=d.history||{};
+  });
+}
+function refresh(){
+  if(demo){ render(); return; }
+  Promise.all([loadStates(),loadData()]).then(render).catch(function(err){
+    if(Object.keys(state).length===0){ makeDemo(); }
+    render();
+  });
+}
+
+/* ---------- 工具 ---------- */
+function fmtWhen(s){ if(!s||s==="unknown")return "—"; try{ var d=new Date(s); return (d.getMonth()+1)+"/"+d.getDate()+" "+String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0"); }catch(e){return s;} }
+function bmiTag(b){ if(b==null)return ""; if(b<18.5)return {t:"偏瘦",c:"var(--sub)"}; if(b<24)return {t:"正常",c:"var(--good)"}; if(b<28)return {t:"超重",c:"var(--warn)"}; return {t:"肥胖",c:"var(--bad)"}; }
+function esc(s){ return String(s==null?"":s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];}); }
+
+/* ---------- SVG 人体轮廓 + 成分彩带 ---------- */
+function figure(p,w){
+  var W=w.weight, fatP=w.body_fat, mus=w.muscle, bone=w.bone;
+  if(!W) return "";
+  var fatKg=W*fatP/100, other=Math.max(0,W-(mus+fatKg+bone));
+  var bands=[{nm:"肌肉",kg:mus,c:"#5b9b7a"},{nm:"脂肪",kg:fatKg,c:"#e0a45c"},{nm:"骨骼",kg:bone,c:"#8f83b8"},{nm:"其他",kg:other,c:"#c9bfae"}];
+  var total=bands.reduce(function(a,b){return a+b.kg;},0)||1;
+  var top=18, bot=202, H=bot-top, y=bot, rects="";
+  bands.forEach(function(b){
+    var h=Math.max(2,H*b.kg/total); var y0=y-h;
+    rects+='<rect x="0" y="'+y0.toFixed(1)+'" width="120" height="'+(h+0.6).toFixed(1)+'" fill="'+b.c+'"/>';
+    y=y0;
+  });
+  var sil='M60 12 a11 11 0 1 1 0 22 a11 11 0 1 1 0 -22 M46 40 q14 -6 28 0 l7 30 -4 2 -5 -20 -2 44 -4 46 -3 46 -6 0 -2 -44 -2 -44 -4 -2 -5 20 -4 -2 z M46 40 l-12 34 5 3 11 -26 M74 40 l12 34 -5 3 -11 -26';
+  var svg='<svg class="fig" viewBox="0 0 120 214"><defs>'+
+    '<clipPath id="figClip'+p+'"><path d="'+sil+'" fill="#000"/></clipPath>'+
+    '</defs><g clip-path="url(#figClip'+p+')">'+rects+'</g>'+
+    '<path d="'+sil+'" fill="none" stroke="rgba(59,54,48,.28)" stroke-width="1.4"/>'+
+    '</svg>';
+  var leg=bands.map(function(b){
+    return '<div class="leg"><span class="sw" style="background:'+b.c+'"></span><span class="nm">'+b.nm+'</span><span class="val">'+b.kg.toFixed(1)+' kg</span><span class="pc">'+(b.kg/W*100).toFixed(0)+'%</span></div>';
+  }).join("");
+  return '<div class="figwrap">'+svg+'<div class="legend">'+leg+'</div></div>';
+}
+
+/* ---------- SVG 折线图 ---------- */
+function chart(series, unit, delta){
+  var valid=series.filter(function(s){return s.pts&&s.pts.length>0;});
+  if(!valid.length) return '<div class="empty">暂无历史数据，上秤测量后自动出现曲线</div>';
+  var W=600,H=150,pl=38,pr=12,pt=14,pb=22,iw=W-pl-pr,ih=H-pt-pb;
+  var allv=[], allt=[];
+  valid.forEach(function(s){ s.pts.forEach(function(q){ var v=parseFloat(q.state); if(!isNaN(v)){allv.push(v); allt.push(new Date(q.last_updated).getTime());} }); });
+  if(!allv.length) return '<div class="empty">暂无有效数据</div>';
+  var vmin=Math.min.apply(null,allv), vmax=Math.max.apply(null,allv), pad=Math.max((vmax-vmin)*0.18,0.6);
+  if(delta){ vmin=Math.min(vmin,0); vmax=Math.max(vmax,0); }
+  vmin-=pad; vmax+=pad;
+  var tmin=Math.min.apply(null,allt), tmax=Math.max.apply(null,allt); if(tmax===tmin){tmin-=43200000;tmax+=43200000;}
+  function X(t){ return pl+(t-tmin)/(tmax-tmin)*iw; }
+  function Y(v){ return pt+ih-(v-vmin)/(vmax-vmin)*ih; }
+  var g="";
+  for(var i=0;i<=3;i++){ var vy=vmin+(vmax-vmin)*i/3, yy=Y(vy);
+    var lb=(delta&&vy>0?"+":"")+vy.toFixed(delta||vmax-vmin<10?1:0);
+    g+='<line x1="'+pl+'" y1="'+yy.toFixed(1)+'" x2="'+(W-pr)+'" y2="'+yy.toFixed(1)+'" stroke="rgba(120,105,85,.13)" stroke-dasharray="3 3"/>'+
+       '<text x="'+(pl-6)+'" y="'+(yy+3).toFixed(1)+'" text-anchor="end" font-size="10" fill="#a49c90">'+lb+'</text>';
+  }
+  if(delta){ var y0=Y(0);
+    g+='<line x1="'+pl+'" y1="'+y0.toFixed(1)+'" x2="'+(W-pr)+'" y2="'+y0.toFixed(1)+'" stroke="rgba(120,105,85,.35)" stroke-width="1"/>';
+  }
+  var lines="";
+  valid.forEach(function(s){
+    var pts=s.pts.map(function(q){ var v=parseFloat(q.state); return isNaN(v)?null:{x:X(new Date(q.last_updated).getTime()),y:Y(v)}; }).filter(Boolean);
+    if(!pts.length) return;
+    if(pts.length>=2){
+      var d=pts.map(function(q,i){return (i?"L":"M")+q.x.toFixed(1)+" "+q.y.toFixed(1);}).join(" ");
+      lines+='<path d="'+d+'" fill="none" stroke="'+s.color+'" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>';
+    }
+    var last=pts[pts.length-1];
+    lines+='<circle cx="'+last.x.toFixed(1)+'" cy="'+last.y.toFixed(1)+'" r="3.5" fill="'+s.color+'" stroke="#fff" stroke-width="1.5"/>';
+  });
+  var dt0=new Date(tmin), dt1=new Date(tmax);
+  var xlab='<text x="'+pl+'" y="'+(H-4)+'" font-size="10" fill="#a49c90">'+(dt0.getMonth()+1)+'/'+dt0.getDate()+'</text>'+
+           '<text x="'+(W-pr)+'" y="'+(H-4)+'" text-anchor="end" font-size="10" fill="#a49c90">'+(dt1.getMonth()+1)+'/'+dt1.getDate()+'</text>';
+  var leg=valid.length>1?'<div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:6px;font-size:11px;color:#6b6358">'+valid.map(function(s){return '<span><i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:'+s.color+';margin-right:4px"></i>'+esc(s.name)+'</span>';}).join("")+'</div>':'';
+  return '<svg class="chart" viewBox="0 0 '+W+' '+H+'">'+g+lines+xlab+'</svg>'+leg;
+}
+
+/* ---------- 渲染 ---------- */
+function statCard(k,v,u){ return '<div class="stat"><div class="k">'+k+'</div><div class="v">'+(v==null?"—":v)+(v==null?"":'<span class="u">'+u+'</span>')+'</div></div>'; }
+function personView(p){
+  var cfg=P[p], m=latestOf(p)||{}, rows=HIST[p]||[];
+  var w=m.weight, bmi=m.bmi, fat=m.body_fat, water=m.water, mus=m.muscle, pro=m.protein, bone=m.bone, imp=m.impedance, ts=m.ts;
+  var sW=toPoints(rows,"weight"), sF=toPoints(rows,"body_fat");
+  var deltaHtml="", delta=0;
+  if(w!=null && sW.length>2){
+    var past=sW[Math.max(0,sW.length-8)], pv=parseFloat(past.state);
+    if(!isNaN(pv)){ delta=w-pv; deltaHtml='<span class="delta '+(delta>0.15?"up":delta<-0.15?"down":"flat")+'">'+(delta>0?"↑ +":delta<0?"↓ ":"→ ")+delta.toFixed(1)+' kg <span style="opacity:.7;font-weight:500">近7次</span></span>'; }
+  }
+  var bt=bmiTag(bmi);
+  return '<div class="grid" style="gap:13px">'+
+    '<div class="card"><h2>'+cfg.name+' · 最新测量<small>'+fmtWhen(ts)+'</small></h2>'+
+      '<div class="hero"><div><div class="big" style="'+cfg.color+'">'+(w==null?"—":w.toFixed(1))+'<span class="u">kg</span></div>'+
+      '<div class="bmi">BMI '+(bmi==null?"—":bmi.toFixed(1))+(bt?'<span class="tag" style="background:'+bt.c+'22;color:'+bt.c+'">'+bt.t+'</span>':'')+'</div></div>'+deltaHtml+'</div></div>'+
+    '<div class="grid g2">'+
+      '<div class="card"><h2>身体成分</h2>'+(w!=null?figure(p,m):'<div class="empty">暂无测量</div>')+'</div>'+
+      '<div class="card"><h2>详细指标</h2><div class="stats">'+
+        statCard("体脂率",fat==null?null:fat.toFixed(1),"%")+
+        statCard("水分率",water==null?null:water.toFixed(1),"%")+
+        statCard("肌肉量",mus==null?null:mus.toFixed(1),"kg")+
+        statCard("蛋白质率",pro==null?null:pro.toFixed(1),"%")+
+        statCard("骨量",bone==null?null:bone.toFixed(2),"kg")+
+        statCard("电阻抗",imp==null?null:Math.round(imp),"Ω")+
+      '</div><div class="note">身高 '+cfg.h+' cm · '+(cfg.sex==="male"?"男":"女")+' · '+cfg.age+' 岁（该次测量生效档案）</div></div>'+
+    '</div>'+
+    '<div class="card"><h2>体重趋势 <small>近 30 天 · kg</small></h2>'+chart([{name:cfg.name,color:cfg.hex,pts:sW}],"kg")+'</div>'+
+    '<div class="card"><h2>体脂率趋势 <small>近 30 天 · %</small></h2>'+chart([{name:cfg.name,color:cfg.hex,pts:sF}],"%")+'</div>'+
+    recordsCard(p)+
+  '</div>';
+}
+function recordsCard(p){
+  var rows=(HIST[p]||[]).slice().sort(function(a,b){ return a.ts<b.ts?1:-1; });
+  if(!rows.length) return '<div class="card"><h2>测量记录</h2><div class="empty">暂无记录</div></div>';
+  var LIMIT=5, open=!!recOpen[p], shown=open?rows:rows.slice(0,LIMIT);
+  var items=shown.map(function(m){
+    var w=m.weight==null?"—":Number(m.weight).toFixed(2);
+    return '<div class="rec"><div class="rt">'+fmtWhen(m.ts)+'</div>'+
+      '<div class="rv"><b>'+w+'</b> kg · 体脂 '+(m.body_fat==null?"—":Number(m.body_fat).toFixed(1)+"%")+' · BMI '+(m.bmi==null?"—":Number(m.bmi).toFixed(1))+'</div>'+
+      '<button class="del" data-del="'+esc(m.id)+'">删除</button></div>';
+  }).join("");
+  var more=rows.length>LIMIT
+    ? '<button type="button" class="rec-more" data-more="'+esc(p)+'">'+(open?"收起 ▲":"展开查看更多（还有 "+(rows.length-LIMIT)+" 条）▼")+'</button>'
+    : '';
+  return '<div class="card"><h2>测量记录 <small>共 '+rows.length+' 条</small></h2><div class="recs">'+items+'</div>'+more+
+    '<div class="note">删除会连同该条的体脂率、BMI 等快照及归属变更日志一并移除，且不可撤销。</div></div>';
+}
+function cfgRowHtml(m){
+  var sex=m.sex==="female"?"female":"male";
+  return '<div class="cfgrow" data-cfgrow>'+
+    '<div class="cfgfield"><label>姓名</label><input data-f="name" value="'+esc(m.name||"")+'" maxlength="20" placeholder="姓名"></div>'+
+    '<div class="cfgfield"><label>性别</label><select data-f="sex"><option value="male"'+(sex==="male"?" selected":"")+'>男</option><option value="female"'+(sex==="female"?" selected":"")+'>女</option></select></div>'+
+    '<div class="cfgfield"><label>身高 cm</label><input data-f="height_cm" type="number" inputmode="decimal" step="0.1" min="50" max="250" value="'+esc(m.height_cm==null?"":m.height_cm)+'"></div>'+
+    '<div class="cfgfield"><label>年龄</label><input data-f="age" type="number" inputmode="numeric" step="1" min="1" max="120" value="'+esc(m.age==null?"":m.age)+'"></div>'+
+    '<div class="cfgfield"><label>参考体重 kg</label><input data-f="ref_weight" type="number" inputmode="decimal" step="0.1" min="2" max="300" placeholder="留空=不自动识别" value="'+esc(m.ref_weight==null?"":m.ref_weight)+'"></div>'+
+    '<button type="button" class="cfgdel" data-cfgdel="1">删除</button>'+
+  '</div>';
+}
+function configView(){
+  var names=Object.keys(P);
+  var rows=names.map(function(p){ var x=P[p]; return cfgRowHtml({name:x.name,height_cm:x.h,sex:x.sex,age:x.age,ref_weight:x.ref}); }).join("");
+  var msgCls=cfgNote.err?" err":(cfgNote.text?" ok":"");
+  return '<div class="grid" style="gap:13px">'+
+    '<div class="card"><h2>成员主档配置 <small>共 '+names.length+' 人</small></h2>'+
+      '<div id="cfgRows" class="cfgrows">'+(rows||'<div class="empty">暂无成员，点击下方添加</div>')+'</div>'+
+      '<div class="cfgbar"><button type="button" class="cfgadd" id="cfgAdd">+ 添加成员</button><button type="button" class="cfgsave" id="cfgSave">保存配置</button></div>'+
+      '<div class="cfgmsg'+msgCls+'" id="cfgMsg">'+esc(cfgNote.text||"")+'</div>'+
+      '<div class="note">参考体重用于自动识别（与读数相差 ±8 kg 内取最接近者，留空则只能手动选）。保存后立即生效；身高/性别/年龄的修改从保存时刻起影响后续测量，已有历史快照保持不变。改名或删除成员不会删除其历史测量数据，但旧成员记录将不再显示。</div>'+
+    '</div>'+
+  '</div>';
+}
+function setCfgMsg(text,err){
+  cfgNote={text:text||"",err:!!err};
+  var el=document.getElementById("cfgMsg");
+  if(el){ el.textContent=cfgNote.text; el.className="cfgmsg"+(err?" err":(text?" ok":"")); }
+}
+function collectProfiles(){
+  var rows=document.querySelectorAll("#cfgRows [data-cfgrow]");
+  if(!rows.length) return {err:"至少保留一位成员"};
+  var out=[], seen={};
+  for(var i=0;i<rows.length;i++){
+    var row=rows[i];
+    function val(f){ var el=row.querySelector('[data-f="'+f+'"]'); return el?String(el.value).trim():""; }
+    var name=val("name"), h=parseFloat(val("height_cm")), age=parseInt(val("age"),10), rw=val("ref_weight"), sex=val("sex")==="female"?"female":"male";
+    if(!name) return {err:"第 "+(i+1)+" 行缺少姓名"};
+    if(seen[name]) return {err:"姓名重复："+name};
+    seen[name]=1;
+    if(isNaN(h)||h<50||h>250) return {err:name+"：身高需在 50~250 cm"};
+    if(isNaN(age)||age<1||age>120) return {err:name+"：年龄需在 1~120"};
+    var ref=null;
+    if(rw!==""){ ref=parseFloat(rw); if(isNaN(ref)||ref<2||ref>300) return {err:name+"：参考体重需在 2~300 kg"}; }
+    out.push({name:name,height_cm:h,sex:sex,age:age,ref_weight:ref});
+  }
+  return {profiles:out};
+}
+function saveProfiles(){
+  var col=collectProfiles();
+  if(col.err){ setCfgMsg(col.err,true); return; }
+  var profiles=col.profiles;
+  if(demo){
+    P={};
+    profiles.forEach(function(p,i){ var hex=COLORS[i%COLORS.length]; P[p.name]={name:p.name,hex:hex,color:"color:"+hex,h:p.height_cm,sex:p.sex,age:p.age,ref:p.ref_weight}; if(!HIST[p.name]) HIST[p.name]=[]; });
+    cfgNote={text:"已保存（演示模式仅本地生效）",err:false};
+    render(); return;
+  }
+  setCfgMsg("保存中…",false);
+  fetch("/api/services/afu_scale/save_profiles?return_response",{method:"POST",headers:Object.assign({"Content-Type":"application/json"},headers()),body:JSON.stringify({profiles:profiles})})
+    .then(function(r){ return r.json().then(function(d){ return {ok:r.ok,body:d}; }); })
+    .then(function(res){
+      var sr=(res.body&&res.body.service_response)||res.body||{};
+      if(!res.ok||sr.ok===false) throw new Error(sr.error||("HTTP "+res.status));
+      P={};
+      (sr.profiles||profiles).forEach(function(p,i){ var hex=COLORS[i%COLORS.length]; P[p.name]={name:p.name,hex:hex,color:"color:"+hex,h:p.height_cm,sex:p.sex,age:p.age,ref:p.ref_weight}; if(!HIST[p.name]) HIST[p.name]=[]; });
+      var extras=[];
+      if(sr.created&&sr.created.length) extras.push("新增 "+sr.created.join("、"));
+      if(sr.updated&&sr.updated.length) extras.push("更新 "+sr.updated.join("、"));
+      if(sr.removed&&sr.removed.length) extras.push("移除 "+sr.removed.join("、"));
+      cfgNote={text:"已保存"+(extras.length?"："+extras.join("；"):""),err:false};
+      render();
+      setTimeout(function(){ if(cur==="config") refresh(); },1500);
+    })
+    .catch(function(e){ setCfgMsg("保存失败："+e.message,true); });
+}
+function overviewView(){
+  var series=[], keys=Object.keys(P);
+  keys.forEach(function(p){
+    var pts=toPoints(HIST[p],"weight");
+    if(!pts.length) return;
+    if(chartMode==="delta"){
+      var base=parseFloat(pts[0].state);
+      if(!isNaN(base)) pts=pts.map(function(q){ var v=parseFloat(q.state); return {last_updated:q.last_updated,state:String(+(v-base).toFixed(2))}; });
+    }
+    series.push({name:P[p].name,color:P[p].hex,pts:pts});
+  });
+  var cards=keys.map(function(p){
+    var m=latestOf(p)||{};
+    return '<div class="card" style="cursor:pointer" onclick="window._go(\''+esc(p)+'\')"><h2><span><i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:'+P[p].hex+';margin-right:6px"></i>'+esc(P[p].name)+'</span><small>'+fmtWhen(m.ts)+'</small></h2>'+
+      '<div class="big" style="'+P[p].color+';font-size:38px">'+(m.weight==null?"—":m.weight.toFixed(1))+'<span class="u">kg</span></div>'+
+      '<div class="bmi">体脂 '+(m.body_fat==null?"—":m.body_fat.toFixed(1)+"%")+' · BMI '+(m.bmi==null?"—":m.bmi.toFixed(1))+'</div></div>';
+  }).join("");
+  var toggle='<span class="mini-tabs"><button data-cm="delta" class="'+(chartMode==="delta"?"on":"")+'">变化量</button><button data-cm="abs" class="'+(chartMode==="abs"?"on":"")+'">绝对值</button></span>';
+  var sub=chartMode==="delta"?"近 30 天 · Δkg（相对首条）":"近 30 天 · kg";
+  var autoNames=keys.filter(function(p){return P[p].ref!=null;}).map(function(p){return P[p].name;});
+  var manualNames=keys.filter(function(p){return P[p].ref==null;}).map(function(p){return P[p].name;});
+  var idNote=(autoNames.length?autoNames.join(" / ")+" 可按体重自动识别":"")+(autoNames.length&&manualNames.length?"；":"")+(manualNames.length?manualNames.join(" / ")+" 未设参考体重需手动选一次":"");
+  return '<div class="grid" style="gap:13px">'+
+    '<div class="card"><h2><span class="ttl"><b>成员体重对比</b><small>'+sub+'</small></span>'+toggle+'</h2>'+chart(series,"kg",chartMode==="delta")+'</div>'+
+    '<div class="grid g3">'+cards+'</div>'+
+    '<div class="card"><h2>称重控制</h2><div class="ctrl">'+
+      '<div><div style="font-size:11px;color:var(--sub);margin-bottom:6px">称重人（手动选择只对本次称重生效，之后自动复位）</div><div class="sel" id="selBtns">'+
+        ["自动识别"].concat(keys.map(function(p){return P[p].name;})).map(function(n){ return '<button data-u="'+n+'" class="'+(selUser===n?"on":"")+'">'+n+'</button>'; }).join("")+
+      '</div></div>'+
+      '<div class="sw '+(connected?"on":"")+'" id="swBtn"><span class="track"></span><span>'+(connected?"连接已开启":"连接已关闭（App 可连）")+'</span></div>'+
+    '</div><div class="note">HA 保持蓝牙连接期间，蚂蚁阿福 App 连不上秤；需要连 App 时关闭上方开关。'+(idNote?esc(idNote)+'。':'')+'</div></div>'+
+  '</div>';
+}
+function delRecord(id){
+  if(!id) return;
+  if(!window.confirm("确定删除这条测量记录？体脂率、BMI 等快照会一并删除，且不可撤销。")) return;
+  if(demo){
+    Object.keys(HIST).forEach(function(k){ HIST[k]=(HIST[k]||[]).filter(function(m){ return m.id!==id; }); });
+    render(); return;
+  }
+  fetch("/api/services/afu_scale/delete?return_response",{method:"POST",headers:Object.assign({"Content-Type":"application/json"},headers()),body:JSON.stringify({meas_id:id})})
+    .then(function(r){ if(!r.ok) throw new Error("HTTP "+r.status); refresh(); })
+    .catch(function(e){ window.alert("删除失败："+e.message); });
+}
+function render(){
+  var lu=sv(EID.lastUser), bat=num(EID.battery);
+  document.getElementById("lastUser").innerHTML='<span class="dot '+(connected?"":"off")+'"></span>最近：<b>'+(lu||"—")+'</b>';
+  document.getElementById("battery").textContent="电量 "+(bat==null?"—":Math.round(bat)+"%");
+  var tabs=[{k:"overview",t:"总览"}].concat(Object.keys(P).map(function(p){return {k:p,t:P[p].name,c:P[p].hex};})).concat([{k:"config",t:"配置"}]);
+  document.getElementById("tabs").innerHTML=tabs.map(function(x){ return '<button data-k="'+esc(x.k)+'" class="'+(cur===x.k?"on":"")+'">'+(x.c?'<span class="cdot" style="background:'+x.c+'"></span>':'')+esc(x.t)+'</button>'; }).join("");
+  document.getElementById("body").innerHTML = cur==="overview"?overviewView():(cur==="config"?configView():(P[cur]?personView(cur):'<div class="empty">暂无数据</div>'));
+  Array.prototype.forEach.call(document.querySelectorAll("#tabs button"),function(b){ b.onclick=function(){ var k=b.dataset.k; if(k!==cur&&k==="config"){ cfgNote={text:"",err:false}; } cur=k; render(); }; });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-del]"),function(b){ b.onclick=function(ev){ ev.stopPropagation(); delRecord(b.dataset.del); }; });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-more]"),function(b){ b.onclick=function(){ var k=b.dataset.more; recOpen[k]=!recOpen[k]; render(); }; });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-cm]"),function(b){ b.onclick=function(){ chartMode=b.dataset.cm; render(); }; });
+  var cfgAdd=document.getElementById("cfgAdd");
+  if(cfgAdd) cfgAdd.onclick=function(){
+    var wrap=document.getElementById("cfgRows"); if(!wrap) return;
+    var empty=wrap.querySelector(".empty"); if(empty) wrap.innerHTML="";
+    wrap.insertAdjacentHTML("beforeend", cfgRowHtml({name:"",sex:"female",height_cm:160,age:30,ref_weight:null}));
+  };
+  Array.prototype.forEach.call(document.querySelectorAll("[data-cfgdel]"),function(b){ b.onclick=function(){ var row=b.closest(".cfgrow"); if(row) row.remove(); }; });
+  var cfgSave=document.getElementById("cfgSave");
+  if(cfgSave) cfgSave.onclick=saveProfiles;
+  var sb=document.getElementById("selBtns");
+  if(sb) Array.prototype.forEach.call(sb.querySelectorAll("button"),function(b){ b.onclick=function(){
+    if(demo){ selUser=b.dataset.u; render(); return; }
+    var eid=EID.sel; if(!eid)return;
+    fetch("/api/services/select/select_option",{method:"POST",headers:Object.assign({"Content-Type":"application/json"},headers()),body:JSON.stringify({entity_id:eid,option:b.dataset.u})})
+      .then(function(){ selUser=b.dataset.u; setTimeout(refresh,300); }).catch(function(){});
+  };});
+  var sw=document.getElementById("swBtn");
+  if(sw) sw.onclick=function(){
+    if(demo){ connected=!connected; render(); return; }
+    var eid=EID.sw; if(!eid)return;
+    fetch("/api/services/switch/"+(connected?"turn_off":"turn_on"),{method:"POST",headers:Object.assign({"Content-Type":"application/json"},headers()),body:JSON.stringify({entity_id:eid})})
+      .then(function(){ connected=!connected; setTimeout(refresh,300); }).catch(function(){});
+  };
+}
+window._go=function(p){ cur=p; render(); };
+/* 左上角图标：触发 HA 原生侧边栏（与 3D 页同一实现） */
+(function(){
+  var btn=document.getElementById("navBtn"); if(!btn) return;
+  function deepFind(root, sel){
+    if(!root) return null;
+    var hit=root.querySelector(sel); if(hit) return hit;
+    var nodes=root.querySelectorAll("*");
+    for(var i=0;i<nodes.length;i++){
+      if(nodes[i].shadowRoot){ var r=deepFind(nodes[i].shadowRoot, sel); if(r) return r; }
+    }
+    return null;
+  }
+  btn.addEventListener("click", function(e){
+    e.stopPropagation();
+    var inFrame=!!(window.parent&&window.parent!==window);
+    var topDoc=inFrame?window.parent.document:document;
+    var host=deepFind(topDoc,"home-assistant-main")||topDoc.querySelector("home-assistant");
+    if(!host){ return; }
+    host.dispatchEvent(new CustomEvent("hass-toggle-menu",{bubbles:true,composed:true,cancelable:false,detail:undefined}));
+  });
+})();
+refresh();
+setInterval(function(){ if(!demo && cur!=="config") refresh(); },15000);
+})();
+</script>
+</body>
+</html>
