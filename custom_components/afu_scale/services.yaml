@@ -1,0 +1,158 @@
+get_latest:
+  name: 获取最新测量
+  description: 从独立库返回最近一条测量快照。
+
+get_history:
+  name: 获取测量历史
+  description: 返回某人（或全部）近 days 天测量快照。
+  fields:
+    person:
+      name: 称重人
+      selector:
+        text:
+    days:
+      name: 天数
+      default: 30
+      selector:
+        number:
+    include_ignored:
+      name: 包含已忽略
+      default: false
+      selector:
+        boolean:
+
+get_data:
+  name: 获取曲线数据
+  description: 一次返回档案、当前档案、每人历史与最新测量。
+  fields:
+    days:
+      name: 天数
+      default: 30
+      selector:
+        number:
+
+reassign:
+  name: 改归属
+  description: 更正某条测量的归属人，并按新归属人档案重算该条 BIA 快照。
+  fields:
+    person:
+      name: 新归属人
+      required: true
+      selector:
+        text:
+    meas_id:
+      name: 测量 ID
+      description: 留空表示最近一条
+      selector:
+        text:
+
+ignore:
+  name: 忽略测量
+  description: 将某条测量标记为不计入统计。
+  fields:
+    meas_id:
+      name: 测量 ID
+      description: 留空表示最近一条
+      selector:
+        text:
+
+delete:
+  name: 删除测量
+  description: 硬删除一条测量记录（含体脂率/BMI 等快照与归属日志一并删除，不可撤销）。
+  fields:
+    meas_id:
+      name: 测量 ID
+      description: 留空表示最近一条
+      selector:
+        text:
+
+undo:
+  name: 撤销归属变更
+  description: 撤销最近一次改归/忽略，从日志还原旧快照。
+  fields:
+    meas_id:
+      name: 测量 ID
+      description: 留空表示最近一次变更
+      selector:
+        text:
+
+set_profile:
+  name: 新增档案生效区间
+  description: 儿童长高等场景，从 valid_from 起使用新档案；recalculate 可一并重算。
+  fields:
+    person:
+      name: 成员
+      required: true
+      selector:
+        text:
+    height_cm:
+      name: 身高 cm
+      required: true
+      selector:
+        number:
+    sex:
+      name: 性别
+      default: male
+      selector:
+        text:
+    age:
+      name: 年龄
+      default: 30
+      selector:
+        number:
+    ref_weight:
+      name: 参考体重 kg
+      selector:
+        number:
+    valid_from:
+      name: 生效时间 ISO
+      selector:
+        text:
+    recalculate:
+      name: 重算受影响快照
+      default: false
+      selector:
+        boolean:
+
+edit_profile:
+  name: 订正历史档案区间
+  description: 身高填错等场景，订正某条档案区间并重算该区间内测量快照。
+  fields:
+    seq:
+      name: 档案区间序号
+      required: true
+      selector:
+        number:
+    height_cm:
+      name: 身高 cm
+      required: true
+      selector:
+        number:
+    sex:
+      name: 性别
+      default: male
+      selector:
+        text:
+    age:
+      name: 年龄
+      default: 30
+      selector:
+        number:
+    ref_weight:
+      name: 参考体重 kg
+      selector:
+        number:
+    recalculate:
+      name: 重算受影响快照
+      default: true
+      selector:
+        boolean:
+
+get_profile_history:
+  name: 查询档案与变更日志
+  description: 返回档案生效区间及最近归属变更日志。
+  fields:
+    person:
+      name: 成员
+      selector:
+        text:

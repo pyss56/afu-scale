@@ -41,6 +41,7 @@ from .const import (
     UNKNOWN_USER_LABEL,
     WRITE_CHAR_UUID,
 )
+from .db import ScaleDB, compute_bia
 
 if TYPE_CHECKING:
     from .sensor import AfuSensor
@@ -158,9 +159,11 @@ class AfuScaleCoordinator:
     """管理与体脂秤的 BLE 连接并分发测量数据。"""
 
     def __init__(self, hass: HomeAssistant, address: str, height_cm: float,
-                 sex: str, age: int, profiles: list[dict] | None = None) -> None:
+                 sex: str, age: int, profiles: list[dict] | None = None,
+                 db: ScaleDB | None = None) -> None:
         self.hass = hass
         self.address = address
+        self.db = db
         self.profiles = normalize_profiles(
             profiles,
             {"height_cm": height_cm, "sex": sex, "age": age},
@@ -259,6 +262,50 @@ class AfuScaleCoordinator:
     @callback
     def register_entity(self, key: str, entity: AfuSensor) -> None:
         self.entities[key] = entity
+
+    @callback
+    def async_refresh_from_db(self) -> None:
+        """改归 / 删除后，把全局实时实体同步为库中最新一条测量快照。"""
+        if self.db is None:
+            return
+        latest = self.db.latest_measurement()
+        if not latest:
+            # 库里已无记录（删光了）：把实时实体清空，避免继续显示已删数据
+            for key in ("weight", "impedance", "bmi", "body_fat", "water",
+                        "muscle", "protein", "bone"):
+                entity = self.entities.get(key)
+                if entity is not None:
+                    entity.async_update_state(None)
+            ts_entity = self.entities.get("timestamp")
+            if ts_entity is not None:
+                ts_entity.async_update_state(None)
+            self.last_user_label = UNKNOWN_USER_LABEL
+            if self.last_user_entity is not None:
+                self.last_user_entity.async_update_state(UNKNOWN_USER_LABEL)
+            return
+        values = {
+            "weight": latest.get("weight"),
+            "impedance": latest.get("impedance"),
+            "bmi": latest.get("bmi"),
+            "body_fat": latest.get("body_fat"),
+            "water": latest.get("water"),
+            "muscle": latest.get("muscle"),
+            "protein": latest.get("protein"),
+            "bone": latest.get("bone"),
+            "battery": latest.get("battery"),
+        }
+        for key, entity in self.entities.items():
+            if key in values and values[key] is not None:
+                entity.async_update_state(values[key])
+        ts_entity = self.entities.get("timestamp")
+        if ts_entity is not None and latest.get("ts"):
+            parsed = dt_util.parse_datetime(str(latest["ts"]))
+            if parsed is not None:
+                ts_entity.async_update_state(parsed)
+        label = latest.get("person") or UNKNOWN_USER_LABEL
+        self.last_user_label = label
+        if self.last_user_entity is not None:
+            self.last_user_entity.async_update_state(label)
 
     def _set_enabled_state(self, value: bool) -> None:
         if self.enabled_entity is not None:
@@ -420,38 +467,35 @@ class AfuScaleCoordinator:
             self._idle_handle.cancel()
         self._idle_handle = self.hass.loop.call_later(15, self._idle_timeout)
 
-        values = self._compute_bia(self.primary_profile, weight_kg, impedance)
+        now = dt_util.utcnow()
+        meas_id = now.isoformat()
+        values = compute_bia(self.primary_profile, weight_kg, impedance)
         values["weight"] = weight_kg
         values["stable"] = 1.0 if is_stable else 0.0
         values["impedance"] = impedance
         if battery is not None:
             values["battery"] = battery
             self._set_charging(charging)
-        values["timestamp"] = dt_util.utcnow()
         for key, entity in self.entities.items():
             if key in values:
                 entity.async_update_state(values[key])
 
-        # 稳定读数时按档案归属，更新该用户的一套实体
+        # 稳定读数时定归属，一次称重会话只写一条独立库测量快照（含当时档案与 BIA）
         if is_stable:
+            first_of_session = not self._session_resolved
             user = self._resolve_session_user(weight_kg)
-            if user is not None:
-                user_values = self._compute_bia(user, weight_kg, impedance)
-                user_values["weight"] = weight_kg
-                user_values["impedance"] = impedance
-                user_values["timestamp"] = values["timestamp"]
-                for key, entity in self.user_entities.get(user["slug"], {}).items():
-                    if key in user_values:
-                        entity.async_update_state(user_values[key])
-                ts_entity = self.user_timestamp_entities.get(user["slug"])
+            person = user["name"] if user is not None else None
+            if first_of_session:
+                if self.db is not None:
+                    self.db.add_measurement(meas_id, meas_id, weight_kg, impedance, battery, person)
+                # 最近测量时间实体仅在写库时更新，作为下游推送的精准触发信号
+                ts_entity = self.entities.get("timestamp")
                 if ts_entity is not None:
-                    ts_entity.async_update_state(values["timestamp"])
-                label = user["name"]
-            else:
-                label = UNKNOWN_USER_LABEL
-            self.last_user_label = label
-            if self.last_user_entity is not None:
-                self.last_user_entity.async_update_state(label)
+                    ts_entity.async_update_state(now)
+                label = person or UNKNOWN_USER_LABEL
+                self.last_user_label = label
+                if self.last_user_entity is not None:
+                    self.last_user_entity.async_update_state(label)
 
     def _idle_timeout(self) -> None:
         """连续 15 秒无新数据时，把"测量中"置 False 并结束本次会话归属。"""

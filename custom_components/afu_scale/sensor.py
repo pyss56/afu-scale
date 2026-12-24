@@ -166,67 +166,6 @@ class AfuRawDataSensor(AfuSensor):
         self._attr_suggested_display_precision = None
 
 
-USER_SENSOR_KEYS = [
-    "weight",
-    "impedance",
-    "bmi",
-    "body_fat",
-    "water",
-    "muscle",
-    "protein",
-    "bone",
-]
-
-
-def _user_device_info(coordinator: AfuScaleCoordinator, profile: dict) -> DeviceInfo:
-    return DeviceInfo(
-        identifiers={(DOMAIN, f"{coordinator.address}_{profile['slug']}")},
-        name=f"AFU 体脂秤 {profile['name']}",
-        manufacturer="沃莱科技",
-        model="AFU-WL-TZ-A1",
-    )
-
-
-class AfuUserSensor(AfuSensor):
-    """某个家庭成员的 BIA/体重传感器。"""
-
-    def __init__(self, coordinator: AfuScaleCoordinator, profile: dict, key: str) -> None:
-        super().__init__(coordinator, key)
-        self._profile = profile
-        self._attr_unique_id = f"{DOMAIN}_{coordinator.address}_{profile['slug']}_{key}"
-        self._attr_name = f"AFU {profile['name']} {self._def['name']}"
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        return _user_device_info(self._coordinator, self._profile)
-
-
-class AfuUserTimestampSensor(AfuSensor):
-    """某个成员最近一次称重时间。"""
-
-    def __init__(self, coordinator: AfuScaleCoordinator, profile: dict) -> None:
-        super().__init__(coordinator, "weight")
-        self._profile = profile
-        self._key = "timestamp"
-        self._attr_unique_id = f"{DOMAIN}_{coordinator.address}_{profile['slug']}_timestamp"
-        self._attr_name = f"AFU {profile['name']} 最近测量时间"
-        self._attr_device_class = SensorDeviceClass.TIMESTAMP
-        self._attr_entity_category = EntityCategory.DIAGNOSTIC
-        self._attr_native_unit_of_measurement = None
-        self._attr_state_class = None
-        self._attr_suggested_display_precision = None
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        return _user_device_info(self._coordinator, self._profile)
-
-    async def async_added_to_hass(self) -> None:
-        await super().async_added_to_hass()
-        if self._attr_native_value is not None:
-            if parsed := dt_util.parse_datetime(str(self._attr_native_value)):
-                self._attr_native_value = parsed
-
-
 class AfuLastUserSensor(AfuSensor):
     """最近一次称重归属到谁（未识别表示体重与所有档案都不匹配）。"""
 
@@ -260,16 +199,3 @@ async def async_setup_entry(
     coordinator.last_user_entity = last_user
     for entity in entities:
         coordinator.register_entity(entity._key, entity)
-
-    # 每个档案一套实体
-    user_entities = []
-    for profile in coordinator.profiles:
-        for key in USER_SENSOR_KEYS:
-            entity = AfuUserSensor(coordinator, profile, key)
-            user_entities.append(entity)
-            coordinator.register_user_entity(profile["slug"], key, entity)
-        ts_entity = AfuUserTimestampSensor(coordinator, profile)
-        user_entities.append(ts_entity)
-        coordinator.user_timestamp_entities[profile["slug"]] = ts_entity
-    if user_entities:
-        async_add_entities(user_entities)

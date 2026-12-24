@@ -66,6 +66,27 @@ HACS → 自定义存储库 → 填入仓库地址 https://github.com/carl-chang
 
 > 实体 ID 由名称拼音自动生成，实际 ID 以 HA 中为准（开发者工具 → 状态 搜索 `afu`）。
 
+## 多用户与独立测量库
+
+集成内置一个 SQLite 库（`config/afu_scale.db`），与 HA 自带历史库解耦：
+
+- `measurements`：每条测量冻结当时档案与 BIA 快照（体重/阻抗 + 身高/性别/年龄 + BMI/体脂率等）
+- `profile_history`：档案生效区间（儿童长高等场景只影响之后的新测量；身高填错可订正并重算受影响区间）
+- `ownership_log`：改归 / 忽略 / 撤销日志（含旧快照，可还原）
+
+对外提供 `afu_scale.*` 服务：
+
+| 服务 | 说明 |
+|---|---|
+| `get_latest` / `get_history` / `get_data` | 查询最新测量、历史与曲线数据 |
+| `reassign` | 改归属（按新归属人档案重算该条 BIA 快照） |
+| `ignore` | 标记某条测量不计入统计 |
+| `delete` | 硬删除一条测量（含体脂率等快照与归属日志，不可撤销） |
+| `undo` | 撤销最近一次改归/忽略 |
+| `set_profile` / `edit_profile` / `get_profile_history` | 新增或订正档案区间、查询日志 |
+
+另提供只读 HTTP 接口 `GET /api/afu_scale/data?days=30` 供自绘曲线页读取。
+
 ## 常见用法
 
 ### 自动化：测量完成通知
