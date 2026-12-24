@@ -25,7 +25,7 @@ PLATFORMS = [Platform.SELECT, Platform.SWITCH, Platform.BINARY_SENSOR, Platform.
 PANEL_URL_PATH = "scale-curves"
 PANEL_WEBCOMPONENT = "afu-scale-panel"
 PANEL_STATIC_URL = "/afu_scale_static"
-PANEL_VERSION = "1.3.0"
+PANEL_VERSION = "1.3.1"
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 
 
@@ -46,7 +46,7 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
         hass,
         frontend_url_path=PANEL_URL_PATH,
         webcomponent_name=PANEL_WEBCOMPONENT,
-        sidebar_title="体脂秤曲线",
+        sidebar_title="体脂秤",
         sidebar_icon="mdi:scale-bathroom",
         module_url=f"{PANEL_STATIC_URL}/afu-scale-panel.js?v={PANEL_VERSION}",
         config={},

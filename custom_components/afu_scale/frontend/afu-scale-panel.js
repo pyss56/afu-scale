@@ -1,7 +1,7 @@
 /* 体脂秤个人曲线面板：把集成自带的 scale.html 作为 HA 原生侧边栏面板嵌入。
  * 由 afu_scale 集成在启动时自动注册，无需 configuration.yaml 配置。 */
 const SCALE_FILE = '/afu_scale_static/scale.html';
-const SCALE_VER = '1.3.0';
+const SCALE_VER = '1.3.1';
 
 class AfuScalePanel extends HTMLElement {
   set hass(h) {
