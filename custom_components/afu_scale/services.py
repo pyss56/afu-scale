@@ -9,7 +9,8 @@ import voluptuous as vol
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.helpers import config_validation as cv
 
-from .const import DOMAIN
+from .config_flow import validate_profiles
+from .const import CONF_PROFILES, DOMAIN
 from .db import ScaleDB
 
 _LOGGER = logging.getLogger(__name__)
@@ -24,6 +25,7 @@ SVC_UNDO = "undo"
 SVC_SET_PROFILE = "set_profile"
 SVC_EDIT_PROFILE = "edit_profile"
 SVC_GET_PROFILE_HISTORY = "get_profile_history"
+SVC_SAVE_PROFILES = "save_profiles"
 
 
 def _coord(hass: HomeAssistant):
@@ -38,6 +40,19 @@ def _db(hass: HomeAssistant) -> ScaleDB | None:
     return getattr(coord, "db", None) if coord is not None else None
 
 
+def _entry(hass: HomeAssistant):
+    entries = hass.config_entries.async_entries(DOMAIN)
+    return entries[0] if entries else None
+
+
+def _option_profiles(hass: HomeAssistant) -> list[dict] | None:
+    entry = _entry(hass)
+    if entry is None:
+        return None
+    profiles = entry.options.get(CONF_PROFILES)
+    return profiles if profiles else None
+
+
 def _resolve_meas_id(db: ScaleDB, meas_id: str | None) -> str | None:
     if meas_id:
         return meas_id
@@ -46,9 +61,7 @@ def _resolve_meas_id(db: ScaleDB, meas_id: str | None) -> str | None:
 
 
 async def async_register_services(hass: HomeAssistant) -> None:
-    """注册 afu_scale.* 服务（幂等）。"""
-    if hass.services.has_service(DOMAIN, SVC_GET_LATEST):
-        return
+    """注册 afu_scale.* 服务（重载后覆盖注册，确保新增服务生效）。"""
 
     async def get_latest(call: ServiceCall) -> dict[str, Any]:
         db = _db(hass)
@@ -73,10 +86,26 @@ async def async_register_services(hass: HomeAssistant) -> None:
         if not db:
             return {"persons": [], "current_profiles": [], "history": {}, "latest": None}
         days = int(call.data.get("days", 30))
+        opts = _option_profiles(hass)
+        if opts:
+            current = [
+                {
+                    "profile_name": p.get("name"),
+                    "height_cm": p.get("height_cm"),
+                    "sex": p.get("sex"),
+                    "age": p.get("age"),
+                    "ref_weight": p.get("ref_weight"),
+                }
+                for p in opts
+            ]
+        else:
+            current = db.current_profiles()
+        names = [p["profile_name"] for p in current]
+        all_hist = db.all_history(days)
         return {
-            "persons": [p["profile_name"] for p in db.current_profiles()],
-            "current_profiles": db.current_profiles(),
-            "history": db.all_history(days),
+            "persons": names,
+            "current_profiles": current,
+            "history": {n: all_hist.get(n, []) for n in names},
             "latest": db.latest_measurement(),
         }
 
@@ -163,6 +192,48 @@ async def async_register_services(hass: HomeAssistant) -> None:
         return {"rows": db.profile_history_rows(call.data.get("person")) if db else [],
                 "logs": db.recent_logs() if db else []}
 
+    async def save_profiles(call: ServiceCall) -> dict[str, Any]:
+        """保存成员主档（页面配置用）：同步集成选项与库内档案生效区间。"""
+        db = _db(hass)
+        entry = _entry(hass)
+        if not db or entry is None:
+            return {"ok": False, "error": "集成尚未初始化"}
+        try:
+            cleaned = validate_profiles(call.data.get("profiles"))
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+
+        cur_map = {p["profile_name"]: p for p in db.current_profiles()}
+        created: list[str] = []
+        updated: list[str] = []
+        for p in cleaned:
+            cur = cur_map.get(p["name"])
+            if cur is None:
+                db.set_profile(p["name"], p["height_cm"], p["sex"], p["age"],
+                               p["ref_weight"], recalculate=False)
+                created.append(p["name"])
+                continue
+            cur_ref = cur.get("ref_weight")
+            cur_ref = None if cur_ref is None else float(cur_ref)
+            changed = (
+                float(cur["height_cm"]) != p["height_cm"]
+                or cur["sex"] != p["sex"]
+                or int(cur["age"]) != p["age"]
+                or cur_ref != p["ref_weight"]
+            )
+            if changed:
+                db.set_profile(p["name"], p["height_cm"], p["sex"], p["age"],
+                               p["ref_weight"], recalculate=False)
+                updated.append(p["name"])
+
+        new_names = {p["name"] for p in cleaned}
+        removed = [n for n in cur_map if n not in new_names]
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, CONF_PROFILES: cleaned}
+        )
+        return {"ok": True, "profiles": cleaned,
+                "created": created, "updated": updated, "removed": removed}
+
     hass.services.async_register(
         DOMAIN, SVC_GET_LATEST, get_latest, supports_response=SupportsResponse.ONLY)
     hass.services.async_register(
@@ -230,5 +301,10 @@ async def async_register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(
         DOMAIN, SVC_GET_PROFILE_HISTORY, get_profile_history,
         schema=vol.Schema({vol.Optional("person"): cv.string}),
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN, SVC_SAVE_PROFILES, save_profiles,
+        schema=vol.Schema({vol.Required("profiles"): list}),
         supports_response=SupportsResponse.ONLY,
     )

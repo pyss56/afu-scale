@@ -84,6 +84,7 @@ HACS → 自定义存储库 → 填入仓库地址 https://github.com/carl-chang
 | `delete` | 硬删除一条测量（含体脂率等快照与归属日志，不可撤销） |
 | `undo` | 撤销最近一次改归/忽略 |
 | `set_profile` / `edit_profile` / `get_profile_history` | 新增或订正档案区间、查询日志 |
+| `save_profiles` | 整体保存成员主档列表（同步集成选项与档案生效区间，供页面配置使用） |
 
 另提供只读 HTTP 接口 `GET /api/afu_scale/data?days=30` 供自绘曲线页读取。
 

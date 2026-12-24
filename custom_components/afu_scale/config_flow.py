@@ -50,12 +50,8 @@ def _default_profiles_text(entry: config_entries.ConfigEntry) -> str:
     return json.dumps(profiles, ensure_ascii=False, indent=2)
 
 
-def _validate_profiles(text: str) -> list[dict]:
-    """解析并校验成员档案 JSON，返回规范化后的列表；无效时抛 ValueError。"""
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"JSON 解析失败: {exc}") from exc
+def validate_profiles(data) -> list[dict]:
+    """校验成员档案列表，返回规范化后的列表；无效时抛 ValueError。"""
     if not isinstance(data, list) or not data:
         raise ValueError("需要是非空数组")
     cleaned: list[dict] = []
@@ -101,6 +97,15 @@ def _validate_profiles(text: str) -> list[dict]:
             }
         )
     return cleaned
+
+
+def _validate_profiles(text: str) -> list[dict]:
+    """解析并校验成员档案 JSON 文本。"""
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"JSON 解析失败: {exc}") from exc
+    return validate_profiles(data)
 
 
 class AfuScaleConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):

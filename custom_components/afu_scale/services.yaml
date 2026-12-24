@@ -156,3 +156,14 @@ get_profile_history:
       name: 成员
       selector:
         text:
+
+save_profiles:
+  name: 保存成员主档
+  description: 页面配置用：整体保存成员档案列表，并同步集成选项与档案生效区间。
+  fields:
+    profiles:
+      name: 成员档案列表
+      description: 每项含 name / height_cm / sex / age / ref_weight（可为空）
+      required: true
+      selector:
+        object:
