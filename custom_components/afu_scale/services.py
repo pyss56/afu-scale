@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 import voluptuous as vol
@@ -60,6 +61,64 @@ def _resolve_meas_id(db: ScaleDB, meas_id: str | None) -> str | None:
     return latest["id"] if latest else None
 
 
+WECOM_DOMAIN = "wecom_bridge"
+
+
+async def _wecom_bindings(hass: HomeAssistant) -> dict[str, str]:
+    """读取 wecom_bridge 当前企微绑定（uid→成员名）；未安装时返回空。"""
+    if not hass.services.has_service(WECOM_DOMAIN, "get_bindings"):
+        return {}
+    try:
+        resp = await hass.services.async_call(
+            WECOM_DOMAIN, "get_bindings", {}, blocking=True, return_response=True
+        )
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.warning("读取企业微信绑定失败: %s", err)
+        return {}
+    bindings = (resp or {}).get("bindings")
+    return {str(k): str(v) for k, v in bindings.items()} if isinstance(bindings, dict) else {}
+
+
+async def async_build_page_data(hass: HomeAssistant, db: ScaleDB, days: int = 30) -> dict[str, Any]:
+    """组装曲线页所需数据：成员档案（含 HA 绑定）、历史、HA 账户列表、企微绑定。"""
+    days = max(1, min(int(days), 365))
+    opts = _option_profiles(hass)
+    if opts:
+        current = [
+            {
+                "profile_name": p.get("name"),
+                "height_cm": p.get("height_cm"),
+                "sex": p.get("sex"),
+                "age": p.get("age"),
+                "ref_weight": p.get("ref_weight"),
+                "ha_user_id": p.get("ha_user_id"),
+            }
+            for p in opts
+        ]
+    else:
+        current = [
+            {**p, "ha_user_id": p.get("ha_user_id")}
+            for p in db.current_profiles()
+        ]
+    names = [p["profile_name"] for p in current]
+    all_hist = db.all_history(days)
+    ha_users: list[dict[str, str]] = []
+    try:
+        for u in await hass.auth.async_get_users():
+            if getattr(u, "is_active", True):
+                ha_users.append({"id": u.id, "name": u.name or u.id})
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.warning("读取 HA 账户列表失败: %s", err)
+    return {
+        "persons": names,
+        "current_profiles": current,
+        "history": {n: all_hist.get(n, []) for n in names},
+        "latest": db.latest_measurement(),
+        "ha_users": ha_users,
+        "wecom_bindings": await _wecom_bindings(hass),
+    }
+
+
 async def async_register_services(hass: HomeAssistant) -> None:
     """注册 afu_scale.* 服务（重载后覆盖注册，确保新增服务生效）。"""
 
@@ -84,30 +143,9 @@ async def async_register_services(hass: HomeAssistant) -> None:
         """曲线页 / 下游集成一次取齐：档案、当前档案、每人近 days 天历史。"""
         db = _db(hass)
         if not db:
-            return {"persons": [], "current_profiles": [], "history": {}, "latest": None}
-        days = int(call.data.get("days", 30))
-        opts = _option_profiles(hass)
-        if opts:
-            current = [
-                {
-                    "profile_name": p.get("name"),
-                    "height_cm": p.get("height_cm"),
-                    "sex": p.get("sex"),
-                    "age": p.get("age"),
-                    "ref_weight": p.get("ref_weight"),
-                }
-                for p in opts
-            ]
-        else:
-            current = db.current_profiles()
-        names = [p["profile_name"] for p in current]
-        all_hist = db.all_history(days)
-        return {
-            "persons": names,
-            "current_profiles": current,
-            "history": {n: all_hist.get(n, []) for n in names},
-            "latest": db.latest_measurement(),
-        }
+            return {"persons": [], "current_profiles": [], "history": {}, "latest": None,
+                    "ha_users": [], "wecom_bindings": {}}
+        return await async_build_page_data(hass, db, int(call.data.get("days", 30)))
 
     async def reassign(call: ServiceCall) -> dict[str, Any]:
         db = _db(hass)
@@ -193,15 +231,73 @@ async def async_register_services(hass: HomeAssistant) -> None:
                 "logs": db.recent_logs() if db else []}
 
     async def save_profiles(call: ServiceCall) -> dict[str, Any]:
-        """保存成员主档（页面配置用）：同步集成选项与库内档案生效区间。"""
+        """保存成员主档（页面配置用）：同步集成选项、库内档案区间与账户绑定。"""
         db = _db(hass)
         entry = _entry(hass)
         if not db or entry is None:
             return {"ok": False, "error": "集成尚未初始化"}
+        raw = call.data.get("profiles")
         try:
-            cleaned = validate_profiles(call.data.get("profiles"))
+            cleaned = validate_profiles(raw)
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
+
+        # HA 账户绑定校验：必须存在且一个账户只绑定一位成员
+        try:
+            users = {u.id: (u.name or u.id) for u in await hass.auth.async_get_users()}
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("读取 HA 账户列表失败: %s", err)
+            users = {}
+        seen_ha: dict[str, str] = {}
+        for p in cleaned:
+            uid = p.get("ha_user_id")
+            if not uid:
+                continue
+            if users and uid not in users:
+                return {"ok": False, "error": f"{p['name']}: HA 账户不存在或已失效"}
+            if uid in seen_ha:
+                nm = users.get(uid, uid)
+                return {"ok": False, "error": f"HA 账户 {nm} 不能同时绑定多个成员（{seen_ha[uid]} 与 {p['name']}）"}
+            seen_ha[uid] = p["name"]
+
+        # 企业微信账户绑定：整理 uid→成员，并同步到 wecom_bridge
+        wecom_map: dict[str, str] = {}
+        wecom_by_name: dict[str, list[str]] = {}
+        for raw_item, p in zip(raw, cleaned):
+            wc = raw_item.get("wecom_users") if isinstance(raw_item, dict) else None
+            if isinstance(wc, str):
+                wc = re.split(r"[,，\s]+", wc)
+            elif not isinstance(wc, list):
+                wc = []
+            uids: list[str] = []
+            for item in wc:
+                uid = str(item).strip()
+                if not uid or uid in uids:
+                    continue
+                if uid in wecom_map and wecom_map[uid] != p["name"]:
+                    return {"ok": False, "error": f"企业微信账户 {uid} 不能同时绑定多个成员（{wecom_map[uid]} 与 {p['name']}）"}
+                wecom_map[uid] = p["name"]
+                uids.append(uid)
+            wecom_by_name[p["name"]] = uids
+
+        wecom_synced = False
+        wecom_error: str | None = None
+        if hass.services.has_service(WECOM_DOMAIN, "set_bindings"):
+            try:
+                resp = await hass.services.async_call(
+                    WECOM_DOMAIN, "set_bindings",
+                    {"bindings": wecom_map, "persons": [p["name"] for p in cleaned]},
+                    blocking=True, return_response=True,
+                )
+                if isinstance(resp, dict) and resp.get("ok") is False:
+                    wecom_error = str(resp.get("error") or "同步失败")
+                else:
+                    wecom_synced = True
+            except Exception as err:  # noqa: BLE001
+                wecom_error = str(err)
+                _LOGGER.warning("同步企业微信绑定失败: %s", err)
+        elif wecom_map:
+            wecom_error = "wecom_bridge 未加载"
 
         cur_map = {p["profile_name"]: p for p in db.current_profiles()}
         created: list[str] = []
@@ -231,8 +327,11 @@ async def async_register_services(hass: HomeAssistant) -> None:
         hass.config_entries.async_update_entry(
             entry, options={**entry.options, CONF_PROFILES: cleaned}
         )
-        return {"ok": True, "profiles": cleaned,
-                "created": created, "updated": updated, "removed": removed}
+        resp_profiles = [{**p, "wecom_users": wecom_by_name.get(p["name"], [])} for p in cleaned]
+        return {"ok": True, "profiles": resp_profiles,
+                "created": created, "updated": updated, "removed": removed,
+                "wecom_synced": wecom_synced, "wecom_error": wecom_error,
+                "wecom_bindings": wecom_map}
 
     hass.services.async_register(
         DOMAIN, SVC_GET_LATEST, get_latest, supports_response=SupportsResponse.ONLY)

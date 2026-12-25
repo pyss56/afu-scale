@@ -5,16 +5,18 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.http import HomeAssistantView
 
 from .db import ScaleDB
+from .services import async_build_page_data
 
 
 class AfuScaleDataView(HomeAssistantView):
-    """GET /api/afu_scale/data?days=30 → 档案 + 每人历史快照。"""
+    """GET /api/afu_scale/data?days=30 → 档案 + 每人历史快照 + 账户绑定。"""
 
     url = "/api/afu_scale/data"
     name = "api:afu_scale:data"
     requires_auth = True
 
-    def __init__(self, db: ScaleDB) -> None:
+    def __init__(self, hass: HomeAssistant, db: ScaleDB) -> None:
+        self._hass = hass
         self._db = db
 
     async def get(self, request):
@@ -22,14 +24,8 @@ class AfuScaleDataView(HomeAssistantView):
             days = int(request.query.get("days", "30"))
         except ValueError:
             days = 30
-        days = max(1, min(days, 365))
-        return self.json({
-            "persons": [p["profile_name"] for p in self._db.current_profiles()],
-            "current_profiles": self._db.current_profiles(),
-            "history": self._db.all_history(days),
-            "latest": self._db.latest_measurement(),
-        })
+        return self.json(await async_build_page_data(self._hass, self._db, days))
 
 
 def async_register_view(hass: HomeAssistant, db: ScaleDB) -> None:
-    hass.http.register_view(AfuScaleDataView(db))
+    hass.http.register_view(AfuScaleDataView(hass, db))

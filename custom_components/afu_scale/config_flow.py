@@ -87,6 +87,10 @@ def validate_profiles(data) -> list[dict]:
                 raise ValueError(f"{name}: ref_weight 无效") from exc
             if not (2 <= ref_weight <= 300):
                 raise ValueError(f"{name}: ref_weight 需在 2~300")
+        ha_user_id = item.get("ha_user_id")
+        ha_user_id = str(ha_user_id).strip() if ha_user_id not in (None, "") else None
+        if not ha_user_id:
+            ha_user_id = None
         cleaned.append(
             {
                 "name": name,
@@ -94,6 +98,7 @@ def validate_profiles(data) -> list[dict]:
                 "sex": sex,
                 "age": age,
                 "ref_weight": ref_weight,
+                "ha_user_id": ha_user_id,
             }
         )
     return cleaned

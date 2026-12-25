@@ -84,7 +84,7 @@ HACS → 自定义存储库 → 填入仓库地址 https://github.com/carl-chang
 | `delete` | 硬删除一条测量（含体脂率等快照与归属日志，不可撤销） |
 | `undo` | 撤销最近一次改归/忽略 |
 | `set_profile` / `edit_profile` / `get_profile_history` | 新增或订正档案区间、查询日志 |
-| `save_profiles` | 整体保存成员主档列表（同步集成选项与档案生效区间，供页面配置使用） |
+| `save_profiles` | 整体保存成员主档列表（同步集成选项、档案生效区间、HA 账户绑定与企微账户绑定，供页面配置使用） |
 
 另提供只读 HTTP 接口 `GET /api/afu_scale/data?days=30` 供自绘曲线页读取。
 
@@ -95,6 +95,7 @@ HACS → 自定义存储库 → 填入仓库地址 https://github.com/carl-chang
 - 页面：`/afu_scale_static/scale.html`（由集成注册静态目录提供）
 - 面板包装：`/afu_scale_static/afu-scale-panel.js`（通过 `panel_custom` 注册，与 HA 共享登录态）
 - 集成卸载（或最后一个配置条目删除）时自动移除该面板；多条目重载时自动更新面板注册
+- 面板内「配置」页可为每位成员绑定 HA 账户与企业微信账户：绑定 HA 账户后，该账户打开面板时对应成员的数据优先排列；绑定企微账户后测量推送发送给对应企微用户（通过 `wecom_bridge.set_bindings` 同步）
 
 ## 常见用法
 

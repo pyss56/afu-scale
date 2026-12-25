@@ -1,15 +1,19 @@
 /* 体脂秤个人曲线面板：把集成自带的 scale.html 作为 HA 原生侧边栏面板嵌入。
  * 由 afu_scale 集成在启动时自动注册，无需 configuration.yaml 配置。 */
 const SCALE_FILE = '/afu_scale_static/scale.html';
-const SCALE_VER = '1.3.1';
+const SCALE_VER = '1.4.0';
 
 class AfuScalePanel extends HTMLElement {
   set hass(h) {
     this._hass = h;
     const t = AfuScalePanel.tokenOf(h);
+    const u = AfuScalePanel.userOf(h);
+    if (u) this._u = u;
     if (t && t !== this._tok) {
       this._tok = t;
       this._apply(t);
+    } else if (this._loaded && u) {
+      this._postAuth();
     }
   }
   get hass() { return this._hass; }
@@ -21,16 +25,41 @@ class AfuScalePanel extends HTMLElement {
     } catch (e) { return ''; }
   }
 
+  static userOf(h) {
+    try {
+      const u = h && h.user;
+      if (!u || !u.id) return null;
+      return { id: u.id, name: u.name || '' };
+    } catch (e) { return null; }
+  }
+
+  _postAuth() {
+    if (!this._frame || !this._frame.contentWindow) return;
+    try {
+      if (this._tok) {
+        this._frame.contentWindow.postMessage({ type: 'ha-auth', token: this._tok }, location.origin);
+      }
+      if (this._u) {
+        this._frame.contentWindow.postMessage(
+          { type: 'ha-user', uid: this._u.id, uname: this._u.name }, location.origin);
+      }
+    } catch (e) {}
+  }
+
   _apply(tok) {
     if (!this._frame) return;
     if (!this._loaded) { this._loaded = true; this._load(tok); }
-    else { try { this._frame.contentWindow.postMessage({ type: 'ha-auth', token: tok }, location.origin); } catch (e) {} }
+    else { this._postAuth(); }
   }
 
   _load(tok) {
     this._verPromise.then((ver) => {
       let url = SCALE_FILE + '?v=' + encodeURIComponent(ver || SCALE_VER);
       if (tok) url += '&at=' + encodeURIComponent(tok);
+      if (this._u) {
+        url += '&uid=' + encodeURIComponent(this._u.id);
+        if (this._u.name) url += '&uname=' + encodeURIComponent(this._u.name);
+      }
       this._frame.src = url;
     });
   }
@@ -43,6 +72,7 @@ class AfuScalePanel extends HTMLElement {
     frame.setAttribute('title', '体脂秤');
     frame.setAttribute('allow', 'fullscreen');
     frame.style.cssText = 'display:block;width:100%;height:100%;border:0;background:#f3efe9';
+    frame.addEventListener('load', () => this._postAuth());
     this._frame = frame;
     this.appendChild(frame);
     this._verPromise = fetch(SCALE_FILE, { method: 'HEAD', cache: 'no-store' })

@@ -97,6 +97,10 @@ button{font:inherit;color:inherit;cursor:pointer}
 .mini-tabs{display:flex;gap:4px;flex:none}
 .mini-tabs button{border:1px solid var(--line);background:rgba(255,255,255,.7);border-radius:8px;padding:4px 8px;font-size:11px;font-weight:600;color:#6b6358;white-space:nowrap}
 .mini-tabs button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+.cm-toggle{border:1px solid var(--accent);background:rgba(255,255,255,.85);border-radius:8px;padding:4px 10px;font-size:11px;font-weight:700;color:#8a6a2f;white-space:nowrap;display:inline-flex;align-items:center;gap:4px}
+.cm-toggle span{font-size:12px;opacity:.7}
+.cm-toggle:active{transform:scale(.97)}
+.cfgbind{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:7px;padding-top:2px}
 .ttl{display:flex;flex-direction:column;gap:2px;min-width:0}
 .ttl b{font-size:13px;white-space:nowrap;color:#6b6358}
 .ttl small{font-size:10px;color:var(--sub);font-weight:500;white-space:nowrap}
@@ -110,6 +114,7 @@ button{font:inherit;color:inherit;cursor:pointer}
   .cfgrow{grid-template-columns:1fr 1fr}
   .cfgrow .cfgfield:first-child{grid-column:1/3}
   .cfgdel{grid-column:1/3}
+  .cfgbind{grid-template-columns:1fr}
 }
 </style>
 </head>
@@ -130,16 +135,17 @@ button{font:inherit;color:inherit;cursor:pointer}
 (function(){
 "use strict";
 var COLORS=["#4f7fb8","#d47a95","#6fa07a","#c98b3f","#8f83b8"];
-var state={}, P={}, HIST={}, cur="overview", selUser="自动识别", connected=true, demo=false, chartMode="delta", recOpen={}, cfgNote={text:"",err:false};
+var state={}, P={}, HIST={}, HA_USERS=[], WECOM_BIND={}, MY_UID="", MY_UNAME="", cur="overview", selUser="自动识别", connected=true, demo=false, chartMode="delta", recOpen={}, cfgNote={text:"",err:false};
 
 /* ---------- 鉴权 ---------- */
 var TOKEN="";
-(function(){ try{ TOKEN=new URLSearchParams(location.search).get("at")||""; }catch(e){} })();
+(function(){ try{ var q=new URLSearchParams(location.search); TOKEN=q.get("at")||""; MY_UID=q.get("uid")||""; MY_UNAME=q.get("uname")||""; }catch(e){} })();
 function readLocal(){ try{ var h=JSON.parse(localStorage.getItem("hassTokens")||"{}"); if(h&&h.access_token)return h.access_token; }catch(e){} return localStorage.getItem("ha_token")||""; }
 if(!TOKEN) TOKEN=readLocal();
 window.addEventListener("message",function(ev){
   if(ev.origin!==location.origin) return;
   if(ev.data&&ev.data.type==="ha-auth"&&ev.data.token){ TOKEN=ev.data.token; try{localStorage.setItem("ha_token",TOKEN);}catch(e){} refresh(); }
+  if(ev.data&&ev.data.type==="ha-user"&&ev.data.uid){ MY_UID=ev.data.uid; MY_UNAME=ev.data.uname||""; if(!demo) render(); }
 });
 function headers(){ var h={}; if(TOKEN) h["Authorization"]="Bearer "+TOKEN; return h; }
 function api(path){ return fetch(path,{headers:headers()}).then(function(r){ if(!r.ok) throw new Error("HTTP "+r.status); return r.json(); }); }
@@ -165,8 +171,16 @@ function applyProfiles(list){
   P={};
   (list||[]).forEach(function(prof,i){
     var name=prof.profile_name, hex=COLORS[i%COLORS.length];
-    P[name]={name:name,hex:hex,color:"color:"+hex,h:prof.height_cm,sex:prof.sex,age:prof.age,ref:prof.ref_weight};
+    P[name]={name:name,hex:hex,color:"color:"+hex,h:prof.height_cm,sex:prof.sex,age:prof.age,ref:prof.ref_weight,ha:prof.ha_user_id||""};
   });
+}
+function orderedKeys(){
+  var keys=Object.keys(P);
+  if(MY_UID){
+    var mine=keys.filter(function(p){return P[p].ha===MY_UID;});
+    if(mine.length) return mine.concat(keys.filter(function(p){return P[p].ha!==MY_UID;}));
+  }
+  return keys;
 }
 function toPoints(rows,field){
   return (rows||[]).filter(function(m){return m[field]!=null;}).map(function(m){
@@ -207,6 +221,8 @@ function loadStates(){ return api("/api/states").then(function(list){ state={}; 
 function loadData(){
   return api("/api/afu_scale/data?days=30").then(function(d){
     applyProfiles(d.current_profiles||[]);
+    HA_USERS=d.ha_users||[];
+    WECOM_BIND=d.wecom_bindings||{};
     HIST=d.history||{};
   });
 }
@@ -337,8 +353,18 @@ function recordsCard(p){
   return '<div class="card"><h2>测量记录 <small>共 '+rows.length+' 条</small></h2><div class="recs">'+items+'</div>'+more+
     '<div class="note">删除会连同该条的体脂率、BMI 等快照及归属变更日志一并移除，且不可撤销。</div></div>';
 }
+function wecomFor(name){
+  return Object.keys(WECOM_BIND).filter(function(u){ return WECOM_BIND[u]===name; });
+}
 function cfgRowHtml(m){
   var sex=m.sex==="female"?"female":"male";
+  var haOpts='<option value="">未绑定</option>'+HA_USERS.map(function(u){
+    return '<option value="'+esc(u.id)+'"'+(m.ha_user_id===u.id?" selected":"")+'>'+esc(u.name||u.id)+'</option>';
+  }).join("");
+  if(m.ha_user_id && !HA_USERS.some(function(u){return u.id===m.ha_user_id;})){
+    haOpts+='<option value="'+esc(m.ha_user_id)+'" selected>'+esc(m.ha_user_id)+'（已失效）</option>';
+  }
+  var wc=(m.wecom_users||[]).join(", ");
   return '<div class="cfgrow" data-cfgrow>'+
     '<div class="cfgfield"><label>姓名</label><input data-f="name" value="'+esc(m.name||"")+'" maxlength="20" placeholder="姓名"></div>'+
     '<div class="cfgfield"><label>性别</label><select data-f="sex"><option value="male"'+(sex==="male"?" selected":"")+'>男</option><option value="female"'+(sex==="female"?" selected":"")+'>女</option></select></div>'+
@@ -346,18 +372,22 @@ function cfgRowHtml(m){
     '<div class="cfgfield"><label>年龄</label><input data-f="age" type="number" inputmode="numeric" step="1" min="1" max="120" value="'+esc(m.age==null?"":m.age)+'"></div>'+
     '<div class="cfgfield"><label>参考体重 kg</label><input data-f="ref_weight" type="number" inputmode="decimal" step="0.1" min="2" max="300" placeholder="留空=不自动识别" value="'+esc(m.ref_weight==null?"":m.ref_weight)+'"></div>'+
     '<button type="button" class="cfgdel" data-cfgdel="1">删除</button>'+
+    '<div class="cfgbind">'+
+      '<div class="cfgfield"><label>绑定 HA 账户</label><select data-f="ha_user_id">'+haOpts+'</select></div>'+
+      '<div class="cfgfield"><label>绑定企业微信账户</label><input data-f="wecom_users" value="'+esc(wc)+'" placeholder="企微 UserID，多个用逗号分隔"></div>'+
+    '</div>'+
   '</div>';
 }
 function configView(){
   var names=Object.keys(P);
-  var rows=names.map(function(p){ var x=P[p]; return cfgRowHtml({name:x.name,height_cm:x.h,sex:x.sex,age:x.age,ref_weight:x.ref}); }).join("");
+  var rows=names.map(function(p){ var x=P[p]; return cfgRowHtml({name:x.name,height_cm:x.h,sex:x.sex,age:x.age,ref_weight:x.ref,ha_user_id:x.ha||"",wecom_users:wecomFor(p)}); }).join("");
   var msgCls=cfgNote.err?" err":(cfgNote.text?" ok":"");
   return '<div class="grid" style="gap:13px">'+
     '<div class="card"><h2>成员主档配置 <small>共 '+names.length+' 人</small></h2>'+
       '<div id="cfgRows" class="cfgrows">'+(rows||'<div class="empty">暂无成员，点击下方添加</div>')+'</div>'+
       '<div class="cfgbar"><button type="button" class="cfgadd" id="cfgAdd">+ 添加成员</button><button type="button" class="cfgsave" id="cfgSave">保存配置</button></div>'+
       '<div class="cfgmsg'+msgCls+'" id="cfgMsg">'+esc(cfgNote.text||"")+'</div>'+
-      '<div class="note">参考体重用于自动识别（与读数相差 ±8 kg 内取最接近者，留空则只能手动选）。保存后立即生效；身高/性别/年龄的修改从保存时刻起影响后续测量，已有历史快照保持不变。改名或删除成员不会删除其历史测量数据，但旧成员记录将不再显示。</div>'+
+      '<div class="note">参考体重用于自动识别（与读数相差 ±8 kg 内取最接近者，留空则只能手动选）。保存后立即生效；身高/性别/年龄的修改从保存时刻起影响后续测量，已有历史快照保持不变。改名或删除成员不会删除其历史测量数据，但旧成员记录将不再显示。<br>绑定 HA 账户后，该账户打开页面时对应成员的数据会优先排列；绑定企业微信账户后，测量推送会发送给对应企微用户（多个 UserID 用逗号分隔）。</div>'+
     '</div>'+
   '</div>';
 }
@@ -369,7 +399,7 @@ function setCfgMsg(text,err){
 function collectProfiles(){
   var rows=document.querySelectorAll("#cfgRows [data-cfgrow]");
   if(!rows.length) return {err:"至少保留一位成员"};
-  var out=[], seen={};
+  var out=[], seen={}, seenHa={}, seenWc={};
   for(var i=0;i<rows.length;i++){
     var row=rows[i];
     function val(f){ var el=row.querySelector('[data-f="'+f+'"]'); return el?String(el.value).trim():""; }
@@ -381,7 +411,19 @@ function collectProfiles(){
     if(isNaN(age)||age<1||age>120) return {err:name+"：年龄需在 1~120"};
     var ref=null;
     if(rw!==""){ ref=parseFloat(rw); if(isNaN(ref)||ref<2||ref>300) return {err:name+"：参考体重需在 2~300 kg"}; }
-    out.push({name:name,height_cm:h,sex:sex,age:age,ref_weight:ref});
+    var ha=val("ha_user_id");
+    if(ha){
+      if(seenHa[ha]) return {err:"同一 HA 账户不能绑定多个成员（"+name+" 与 "+seenHa[ha]+"）"};
+      seenHa[ha]=name;
+    }
+    var wc=val("wecom_users").split(/[,，\s]+/).filter(Boolean), wcOut=[];
+    for(var j=0;j<wc.length;j++){
+      var uid=wc[j];
+      if(wcOut.indexOf(uid)>=0) continue;
+      if(seenWc[uid] && seenWc[uid]!==name) return {err:"企业微信账户 "+uid+" 同时绑定了 "+seenWc[uid]+" 和 "+name};
+      seenWc[uid]=name; wcOut.push(uid);
+    }
+    out.push({name:name,height_cm:h,sex:sex,age:age,ref_weight:ref,ha_user_id:ha||null,wecom_users:wcOut});
   }
   return {profiles:out};
 }
@@ -390,8 +432,8 @@ function saveProfiles(){
   if(col.err){ setCfgMsg(col.err,true); return; }
   var profiles=col.profiles;
   if(demo){
-    P={};
-    profiles.forEach(function(p,i){ var hex=COLORS[i%COLORS.length]; P[p.name]={name:p.name,hex:hex,color:"color:"+hex,h:p.height_cm,sex:p.sex,age:p.age,ref:p.ref_weight}; if(!HIST[p.name]) HIST[p.name]=[]; });
+    P={}; WECOM_BIND={};
+    profiles.forEach(function(p,i){ var hex=COLORS[i%COLORS.length]; P[p.name]={name:p.name,hex:hex,color:"color:"+hex,h:p.height_cm,sex:p.sex,age:p.age,ref:p.ref_weight,ha:p.ha_user_id||""}; if(!HIST[p.name]) HIST[p.name]=[]; (p.wecom_users||[]).forEach(function(u){ WECOM_BIND[u]=p.name; }); });
     cfgNote={text:"已保存（演示模式仅本地生效）",err:false};
     render(); return;
   }
@@ -402,19 +444,25 @@ function saveProfiles(){
       var sr=(res.body&&res.body.service_response)||res.body||{};
       if(!res.ok||sr.ok===false) throw new Error(sr.error||("HTTP "+res.status));
       P={};
-      (sr.profiles||profiles).forEach(function(p,i){ var hex=COLORS[i%COLORS.length]; P[p.name]={name:p.name,hex:hex,color:"color:"+hex,h:p.height_cm,sex:p.sex,age:p.age,ref:p.ref_weight}; if(!HIST[p.name]) HIST[p.name]=[]; });
+      WECOM_BIND={};
+      var wcByName={}; profiles.forEach(function(p){ wcByName[p.name]=p.wecom_users||[]; });
+      (sr.profiles||profiles).forEach(function(p,i){
+        var hex=COLORS[i%COLORS.length]; P[p.name]={name:p.name,hex:hex,color:"color:"+hex,h:p.height_cm,sex:p.sex,age:p.age,ref:p.ref_weight,ha:p.ha_user_id||""}; if(!HIST[p.name]) HIST[p.name]=[];
+        (p.wecom_users||wcByName[p.name]||[]).forEach(function(u){ WECOM_BIND[u]=p.name; });
+      });
       var extras=[];
       if(sr.created&&sr.created.length) extras.push("新增 "+sr.created.join("、"));
       if(sr.updated&&sr.updated.length) extras.push("更新 "+sr.updated.join("、"));
       if(sr.removed&&sr.removed.length) extras.push("移除 "+sr.removed.join("、"));
-      cfgNote={text:"已保存"+(extras.length?"："+extras.join("；"):""),err:false};
+      var warn=sr.wecom_error?"（企微绑定未生效："+sr.wecom_error+"）":"";
+      cfgNote={text:"已保存"+(extras.length?"："+extras.join("；"):"")+warn,err:!!sr.wecom_error};
       render();
       setTimeout(function(){ if(cur==="config") refresh(); },1500);
     })
     .catch(function(e){ setCfgMsg("保存失败："+e.message,true); });
 }
 function overviewView(){
-  var series=[], keys=Object.keys(P);
+  var series=[], keys=orderedKeys();
   keys.forEach(function(p){
     var pts=toPoints(HIST[p],"weight");
     if(!pts.length) return;
@@ -430,7 +478,7 @@ function overviewView(){
       '<div class="big" style="'+P[p].color+';font-size:38px">'+(m.weight==null?"—":m.weight.toFixed(1))+'<span class="u">kg</span></div>'+
       '<div class="bmi">体脂 '+(m.body_fat==null?"—":m.body_fat.toFixed(1)+"%")+' · BMI '+(m.bmi==null?"—":m.bmi.toFixed(1))+'</div></div>';
   }).join("");
-  var toggle='<span class="mini-tabs"><button data-cm="delta" class="'+(chartMode==="delta"?"on":"")+'">变化量</button><button data-cm="abs" class="'+(chartMode==="abs"?"on":"")+'">绝对值</button></span>';
+  var toggle='<button type="button" class="cm-toggle" data-cmtoggle="1" title="点击切换变化量/绝对值">'+(chartMode==="delta"?"变化量":"绝对值")+' <span>⇄</span></button>';
   var sub=chartMode==="delta"?"近 30 天 · Δkg（相对首条）":"近 30 天 · kg";
   var autoNames=keys.filter(function(p){return P[p].ref!=null;}).map(function(p){return P[p].name;});
   var manualNames=keys.filter(function(p){return P[p].ref==null;}).map(function(p){return P[p].name;});
@@ -461,18 +509,18 @@ function render(){
   var lu=sv(EID.lastUser), bat=num(EID.battery);
   document.getElementById("lastUser").innerHTML='<span class="dot '+(connected?"":"off")+'"></span>最近：<b>'+(lu||"—")+'</b>';
   document.getElementById("battery").textContent="电量 "+(bat==null?"—":Math.round(bat)+"%");
-  var tabs=[{k:"overview",t:"总览"}].concat(Object.keys(P).map(function(p){return {k:p,t:P[p].name,c:P[p].hex};})).concat([{k:"config",t:"配置"}]);
+  var tabs=[{k:"overview",t:"总览"}].concat(orderedKeys().map(function(p){return {k:p,t:P[p].name,c:P[p].hex};})).concat([{k:"config",t:"配置"}]);
   document.getElementById("tabs").innerHTML=tabs.map(function(x){ return '<button data-k="'+esc(x.k)+'" class="'+(cur===x.k?"on":"")+'">'+(x.c?'<span class="cdot" style="background:'+x.c+'"></span>':'')+esc(x.t)+'</button>'; }).join("");
   document.getElementById("body").innerHTML = cur==="overview"?overviewView():(cur==="config"?configView():(P[cur]?personView(cur):'<div class="empty">暂无数据</div>'));
   Array.prototype.forEach.call(document.querySelectorAll("#tabs button"),function(b){ b.onclick=function(){ var k=b.dataset.k; if(k!==cur&&k==="config"){ cfgNote={text:"",err:false}; } cur=k; render(); }; });
   Array.prototype.forEach.call(document.querySelectorAll("[data-del]"),function(b){ b.onclick=function(ev){ ev.stopPropagation(); delRecord(b.dataset.del); }; });
   Array.prototype.forEach.call(document.querySelectorAll("[data-more]"),function(b){ b.onclick=function(){ var k=b.dataset.more; recOpen[k]=!recOpen[k]; render(); }; });
-  Array.prototype.forEach.call(document.querySelectorAll("[data-cm]"),function(b){ b.onclick=function(){ chartMode=b.dataset.cm; render(); }; });
+  Array.prototype.forEach.call(document.querySelectorAll("[data-cmtoggle]"),function(b){ b.onclick=function(){ chartMode=chartMode==="delta"?"abs":"delta"; render(); }; });
   var cfgAdd=document.getElementById("cfgAdd");
   if(cfgAdd) cfgAdd.onclick=function(){
     var wrap=document.getElementById("cfgRows"); if(!wrap) return;
     var empty=wrap.querySelector(".empty"); if(empty) wrap.innerHTML="";
-    wrap.insertAdjacentHTML("beforeend", cfgRowHtml({name:"",sex:"female",height_cm:160,age:30,ref_weight:null}));
+    wrap.insertAdjacentHTML("beforeend", cfgRowHtml({name:"",sex:"female",height_cm:160,age:30,ref_weight:null,ha_user_id:"",wecom_users:[]}));
   };
   Array.prototype.forEach.call(document.querySelectorAll("[data-cfgdel]"),function(b){ b.onclick=function(){ var row=b.closest(".cfgrow"); if(row) row.remove(); }; });
   var cfgSave=document.getElementById("cfgSave");
