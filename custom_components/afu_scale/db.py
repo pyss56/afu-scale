@@ -107,6 +107,12 @@ CREATE TABLE IF NOT EXISTS ownership_log (
     note TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_ol_meas ON ownership_log(meas_id, seq);
+
+-- 企微通道业务数据（从 wecom_bridge Store 迁入，属体脂秤领域）
+CREATE TABLE IF NOT EXISTS wecom_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 # 可被改归属 / 撤销还原的快照字段
@@ -480,3 +486,109 @@ class ScaleDB:
             ).fetchall()
             conn.close()
             return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------ 企微通道业务数据
+    # 从 wecom_bridge Store 迁入：bindings / persons / objections / last_pushed_id
+    # 统一以 JSON 存于 wecom_meta 键值表，随 afu_scale.db 一起备份/迁移。
+
+    def _wecom_get(self, key: str, default):
+        with self._lock:
+            conn = self._connect()
+            row = conn.execute("SELECT value FROM wecom_meta WHERE key=?", (key,)).fetchone()
+            conn.close()
+        if row is None:
+            return default
+        try:
+            return json.loads(row["value"])
+        except Exception:  # noqa: BLE001
+            return default
+
+    def _wecom_set(self, key: str, value) -> None:
+        with self._lock:
+            conn = self._connect()
+            conn.execute(
+                "INSERT INTO wecom_meta(key,value) VALUES(?,?)"
+                " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, json.dumps(value, ensure_ascii=False)),
+            )
+            conn.commit()
+            conn.close()
+
+    def get_bindings(self) -> dict[str, str]:
+        data = self._wecom_get("bindings", {})
+        return {str(k): str(v) for k, v in data.items()} if isinstance(data, dict) else {}
+
+    def set_bindings(self, bindings: dict[str, str], persons: list[str] | None = None) -> None:
+        self._wecom_set("bindings", bindings)
+        if persons is not None:
+            self._wecom_set("persons", [str(p) for p in persons])
+
+    def get_binding(self, uid: str) -> str | None:
+        return self.get_bindings().get(uid)
+
+    def set_binding(self, uid: str, person: str) -> None:
+        b = self.get_bindings()
+        b[uid] = person
+        self._wecom_set("bindings", b)
+
+    def remove_binding(self, uid: str) -> None:
+        b = self.get_bindings()
+        b.pop(uid, None)
+        self._wecom_set("bindings", b)
+
+    def get_persons(self) -> list[str]:
+        data = self._wecom_get("persons", [])
+        return [str(p) for p in data] if isinstance(data, list) else []
+
+    def set_persons(self, persons: list[str]) -> None:
+        self._wecom_set("persons", [str(p) for p in persons])
+
+    def get_objections(self) -> list[dict]:
+        data = self._wecom_get("objections", [])
+        return data if isinstance(data, list) else []
+
+    def add_objection(self, meas_id: str, uid: str, action: str, detail: str) -> None:
+        rows = self.get_objections()
+        rows.append({"id": meas_id, "uid": uid, "action": action,
+                     "detail": detail, "ts": utc_now_iso()})
+        self._wecom_set("objections", rows[-200:])
+
+    def last_pushed_id(self) -> str | None:
+        return self._wecom_get("last_pushed_id", None)
+
+    def set_last_pushed_id(self, meas_id: str | None) -> None:
+        self._wecom_set("last_pushed_id", meas_id)
+
+    def migrate_wecom_store(self, store_path: str) -> dict:
+        """一次性把旧 wecom_bridge Store 的企微业务数据迁入本库。
+
+        仅当 wecom_meta 尚未写入 _migrated 标记时执行，幂等；返回迁移摘要。
+        """
+        if self._wecom_get("_migrated", False):
+            return {"migrated": False, "reason": "already"}
+        try:
+            with open(store_path, encoding="utf-8") as f:
+                raw = json.load(f)
+            data = raw.get("data", raw) if isinstance(raw, dict) else {}
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("读取旧 wecom_bridge Store 失败，跳过迁移: %s", err)
+            return {"migrated": False, "reason": f"read error: {err}"}
+        bindings = data.get("bindings") or {}
+        persons = data.get("persons") or []
+        objections = data.get("objections") or []
+        last_pushed_id = data.get("last_pushed_id")
+        if isinstance(bindings, dict):
+            self._wecom_set("bindings", {str(k): str(v) for k, v in bindings.items()})
+        if isinstance(persons, list):
+            self._wecom_set("persons", [str(p) for p in persons])
+        if isinstance(objections, list):
+            self._wecom_set("objections", objections[-200:])
+        if last_pushed_id:
+            self._wecom_set("last_pushed_id", last_pushed_id)
+        self._wecom_set("_migrated", True)
+        _LOGGER.info("已从 wecom_bridge Store 迁入企微业务数据：bindings=%d persons=%d objections=%d",
+                     len(bindings) if isinstance(bindings, dict) else 0,
+                     len(persons) if isinstance(persons, list) else 0,
+                     len(objections) if isinstance(objections, list) else 0)
+        return {"migrated": True, "bindings": bindings, "persons": persons,
+                "objections": objections, "last_pushed_id": last_pushed_id}

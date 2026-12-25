@@ -16,6 +16,7 @@ from .const import CONF_AGE, CONF_HEIGHT_CM, CONF_PROFILES, CONF_SEX, DOMAIN
 from .coordinator import AfuScaleCoordinator
 from .db import ScaleDB
 from .services import async_register_services
+from .wecom_biz import WeComPush
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -25,7 +26,7 @@ PLATFORMS = [Platform.SELECT, Platform.SWITCH, Platform.BINARY_SENSOR, Platform.
 PANEL_URL_PATH = "scale-curves"
 PANEL_WEBCOMPONENT = "afu-scale-panel"
 PANEL_STATIC_URL = "/afu_scale_static"
-PANEL_VERSION = "1.4.0"
+PANEL_VERSION = "1.5.0"
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 
 
@@ -57,6 +58,8 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     address = entry.data[CONF_ADDRESS].upper()
     db = ScaleDB(hass.config.path("afu_scale.db"))
+    # 一次性从旧 wecom_bridge Store 迁入企微业务数据（幂等）
+    db.migrate_wecom_store(hass.config.path(".storage/wecom_bridge_data"))
     profiles = entry.options.get(CONF_PROFILES)
     db.seed_profiles(profiles or [])
     coordinator = AfuScaleCoordinator(
@@ -77,6 +80,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # 启动时以库中最新一条为准刷新实体，避免 RestoreEntity 恢复出过期/已勘误的数值
     coordinator.async_refresh_from_db()
     coordinator.start()
+    # 企微推送：监听测量时间变化（需 wecom_bridge 通道在线时才会实际发送）
+    pusher = WeComPush(hass, db)
+    entry.async_on_unload(hass.bus.async_listen("state_changed", pusher.async_on_state_changed))
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
 

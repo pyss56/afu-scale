@@ -167,3 +167,30 @@ save_profiles:
       required: true
       selector:
         object:
+
+handle_wecom_command:
+  name: 处理企微入站指令
+  description: wecom_bridge 入站被动回复契约，处理体脂秤文本指令并返回 reply
+  fields:
+    content:
+      name: 消息内容
+      required: true
+      selector:
+        text:
+    from_user:
+      name: 企微 UserID
+      selector:
+        text:
+
+push_latest:
+  name: 补发最近一次企微推送
+  description: 手动补发最近一次测量的趋势图与文案（不改变已推送游标）
+  fields:
+    person:
+      name: 称重人
+      selector:
+        text:
+    to_user:
+      name: 目标 UserID
+      selector:
+        text:

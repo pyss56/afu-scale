@@ -10,6 +10,7 @@ import voluptuous as vol
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.helpers import config_validation as cv
 
+from . import wecom_biz
 from .config_flow import validate_profiles
 from .const import CONF_PROFILES, DOMAIN
 from .db import ScaleDB
@@ -27,6 +28,8 @@ SVC_SET_PROFILE = "set_profile"
 SVC_EDIT_PROFILE = "edit_profile"
 SVC_GET_PROFILE_HISTORY = "get_profile_history"
 SVC_SAVE_PROFILES = "save_profiles"
+SVC_HANDLE_WECOM_COMMAND = "handle_wecom_command"
+SVC_PUSH_LATEST = "push_latest"
 
 
 def _coord(hass: HomeAssistant):
@@ -61,22 +64,9 @@ def _resolve_meas_id(db: ScaleDB, meas_id: str | None) -> str | None:
     return latest["id"] if latest else None
 
 
-WECOM_DOMAIN = "wecom_bridge"
-
-
-async def _wecom_bindings(hass: HomeAssistant) -> dict[str, str]:
-    """读取 wecom_bridge 当前企微绑定（uid→成员名）；未安装时返回空。"""
-    if not hass.services.has_service(WECOM_DOMAIN, "get_bindings"):
-        return {}
-    try:
-        resp = await hass.services.async_call(
-            WECOM_DOMAIN, "get_bindings", {}, blocking=True, return_response=True
-        )
-    except Exception as err:  # noqa: BLE001
-        _LOGGER.warning("读取企业微信绑定失败: %s", err)
-        return {}
-    bindings = (resp or {}).get("bindings")
-    return {str(k): str(v) for k, v in bindings.items()} if isinstance(bindings, dict) else {}
+def _wecom_bindings(db: ScaleDB | None) -> dict[str, str]:
+    """读取本库企微绑定（uid→成员名）。"""
+    return db.get_bindings() if db else {}
 
 
 async def async_build_page_data(hass: HomeAssistant, db: ScaleDB, days: int = 30) -> dict[str, Any]:
@@ -115,7 +105,7 @@ async def async_build_page_data(hass: HomeAssistant, db: ScaleDB, days: int = 30
         "history": {n: all_hist.get(n, []) for n in names},
         "latest": db.latest_measurement(),
         "ha_users": ha_users,
-        "wecom_bindings": await _wecom_bindings(hass),
+        "wecom_bindings": _wecom_bindings(db),
     }
 
 
@@ -260,7 +250,7 @@ async def async_register_services(hass: HomeAssistant) -> None:
                 return {"ok": False, "error": f"HA 账户 {nm} 不能同时绑定多个成员（{seen_ha[uid]} 与 {p['name']}）"}
             seen_ha[uid] = p["name"]
 
-        # 企业微信账户绑定：整理 uid→成员，并同步到 wecom_bridge
+        # 企业微信账户绑定：整理 uid→成员，写入本库（不再依赖 wecom_bridge）
         wecom_map: dict[str, str] = {}
         wecom_by_name: dict[str, list[str]] = {}
         for raw_item, p in zip(raw, cleaned):
@@ -280,24 +270,9 @@ async def async_register_services(hass: HomeAssistant) -> None:
                 uids.append(uid)
             wecom_by_name[p["name"]] = uids
 
-        wecom_synced = False
+        db.set_bindings(wecom_map, [p["name"] for p in cleaned])
+        wecom_synced = True
         wecom_error: str | None = None
-        if hass.services.has_service(WECOM_DOMAIN, "set_bindings"):
-            try:
-                resp = await hass.services.async_call(
-                    WECOM_DOMAIN, "set_bindings",
-                    {"bindings": wecom_map, "persons": [p["name"] for p in cleaned]},
-                    blocking=True, return_response=True,
-                )
-                if isinstance(resp, dict) and resp.get("ok") is False:
-                    wecom_error = str(resp.get("error") or "同步失败")
-                else:
-                    wecom_synced = True
-            except Exception as err:  # noqa: BLE001
-                wecom_error = str(err)
-                _LOGGER.warning("同步企业微信绑定失败: %s", err)
-        elif wecom_map:
-            wecom_error = "wecom_bridge 未加载"
 
         cur_map = {p["profile_name"]: p for p in db.current_profiles()}
         created: list[str] = []
@@ -332,6 +307,41 @@ async def async_register_services(hass: HomeAssistant) -> None:
                 "created": created, "updated": updated, "removed": removed,
                 "wecom_synced": wecom_synced, "wecom_error": wecom_error,
                 "wecom_bindings": wecom_map}
+
+    async def handle_wecom_command(call: ServiceCall) -> dict[str, Any]:
+        """wecom_bridge 入站被动回复契约：处理体脂秤文本指令，返回 reply。"""
+        db = _db(hass)
+        if not db:
+            return {"reply": ""}
+        reply = await wecom_biz.handle_command(
+            hass, db, call.data.get("content", ""), call.data.get("from_user", ""))
+        return {"reply": reply}
+
+    async def push_latest(call: ServiceCall) -> dict[str, Any]:
+        """手动补发最近一次测量（默认按绑定推送）。"""
+        db = _db(hass)
+        if not db:
+            return {"ok": False, "error": "db not ready"}
+        pusher = wecom_biz.WeComPush(hass, db)
+        return await pusher.async_push_latest(
+            person=call.data.get("person"), to_user=call.data.get("to_user"))
+
+    hass.services.async_register(
+        DOMAIN, SVC_HANDLE_WECOM_COMMAND, handle_wecom_command,
+        schema=vol.Schema({
+            vol.Required("content"): cv.string,
+            vol.Optional("from_user", default=""): cv.string,
+        }),
+        supports_response=SupportsResponse.ONLY,
+    )
+    hass.services.async_register(
+        DOMAIN, SVC_PUSH_LATEST, push_latest,
+        schema=vol.Schema({
+            vol.Optional("person"): cv.string,
+            vol.Optional("to_user"): cv.string,
+        }),
+        supports_response=SupportsResponse.ONLY,
+    )
 
     hass.services.async_register(
         DOMAIN, SVC_GET_LATEST, get_latest, supports_response=SupportsResponse.ONLY)
