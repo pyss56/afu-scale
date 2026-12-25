@@ -58,8 +58,9 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     address = entry.data[CONF_ADDRESS].upper()
     db = ScaleDB(hass.config.path("afu_scale.db"))
-    # 一次性从旧 wecom_bridge Store 迁入企微业务数据（幂等）
-    db.migrate_wecom_store(hass.config.path(".storage/wecom_bridge_data"))
+    # 一次性从旧 wecom_bridge Store 迁入企微业务数据（幂等，放线程池避免阻塞事件循环）
+    await hass.async_add_executor_job(
+        db.migrate_wecom_store, hass.config.path(".storage/wecom_bridge_data"))
     profiles = entry.options.get(CONF_PROFILES)
     db.seed_profiles(profiles or [])
     coordinator = AfuScaleCoordinator(
