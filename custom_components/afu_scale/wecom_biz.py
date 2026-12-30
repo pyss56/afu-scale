@@ -42,6 +42,13 @@ def help_text(persons):
         "• 删除 —— 删除最近一条测量（含体脂率等指标，不可撤销）\n"
         "• 撤销 —— 撤销最近一次改归/忽略\n"
         "• 状态 —— 查看绑定与最近一次测量\n"
+        "\n💬 消息设置（只改你的接收偏好，不影响管理员授权）\n"
+        "• 设置 —— 查看我的推送设置（授权与接收分别标注）；授权 —— 查询管理员授权\n"
+        "• 免打扰 23:00-07:00 补推|不补推 —— 免打扰期间不推送，结束后是否补推提示\n"
+        "• 免打扰 关 / 补推送 开|关\n"
+        "• 拉取 —— 主动获取免打扰期间未推送的消息\n"
+        "• 关闭摄像头推送 / 开启摄像头推送；关闭体脂秤推送 / 开启体脂秤推送\n"
+        "• 不接收 客厅 / 接收 客厅 —— 按设备关闭或恢复接收\n"
         "• 摄像头列表 / 订阅摄像头 / 摄像头帮助 —— 摄像头推送订阅\n"
         "• 帮助 —— 显示本说明"
     )
@@ -361,14 +368,25 @@ async def handle_command(hass: HomeAssistant, db: ScaleDB, content, uid) -> str:
     if text in ("帮助", "?", "？", "help"):
         return help_text(persons)
 
-    # 摄像头订阅指令命名空间化，由 layout_companion 共享订阅层处理，
+    # 摄像头订阅与用户接收偏好指令统一由 layout_companion 订阅/偏好层处理，
     # 避免与体脂秤「绑定 Pavel」语义冲突；wecom_bridge 单一被动回复入口不变。
-    if text.startswith(("摄像头", "订阅摄像头", "退订摄像头")):
+    if text.startswith((
+        "摄像头", "订阅摄像头", "退订摄像头",
+        "设置", "我的设置", "消息设置", "推送设置", "接收设置",
+        "授权", "我的授权", "查看授权", "授权查询",
+        "免打扰", "关闭免打扰", "取消免打扰", "开启免打扰",
+        "补推送", "补推",
+        "开启摄像头", "关闭摄像头", "打开摄像头", "停用摄像头",
+        "开启体脂秤", "关闭体脂秤", "开启称重", "关闭称重", "停用体脂秤",
+        "不接收", "屏蔽", "暂停", "关闭推送",
+        "接收", "恢复接收", "开启推送", "加回", "重新接收",
+        "拉取", "拉取消息", "查看未读", "未读", "拉取未读",
+    )):
         if hass.services.has_service("layout_companion", "wecom_command"):
             res = await _svc(hass, "wecom_command", {"text": text, "uid": uid},
                              domain="layout_companion")
             return str(res.get("reply") or "")
-        return "⚠️ 摄像头订阅服务暂不可用"
+        return "⚠️ 订阅/消息设置服务暂不可用"
 
     return ""
 
@@ -487,11 +505,18 @@ class WeComPush:
             _LOGGER.warning("趋势图生成/签发失败，降级为文字推送: %s", err)
         articles = build_news_articles(m, history, history_long, image_url) if image_url else []
         content = format_push(m, history, history_long)
-        payload = {"to_user": targets, "text": content}
+        payload = {
+            "to_user": targets, "text": content,
+            "kind": "weight", "member": person or "",
+        }
         if articles:
             payload["articles"] = articles
         res = await self._call("wecom_card", payload, domain="layout_companion")
-        for item in (res or {}).get("results") or []:
+        results = (res or {}).get("results") or []
+        if (res or {}).get("skip") and not results:
+            _LOGGER.info("体脂秤推送给 %s 被用户偏好/免打扰拦截: %s",
+                         person, (res or {}).get("error"))
+        for item in results:
             if item.get("ok"):
                 _LOGGER.info("推送给 %s(%s) 成功（%s）", item.get("to_user"), person, item.get("mode"))
             else:
