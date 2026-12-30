@@ -136,6 +136,8 @@ button{font:inherit;color:inherit;cursor:pointer}
 "use strict";
 var COLORS=["#4f7fb8","#d47a95","#6fa07a","#c98b3f","#8f83b8"];
 var state={}, P={}, HIST={}, HA_USERS=[], WECOM_BIND={}, MY_UID="", MY_UNAME="", cur="overview", selUser="自动识别", connected=true, demo=false, chartMode="delta", recOpen={}, cfgNote={text:"",err:false};
+/* 可见范围：由 layout_companion 订阅中心按当前 HA 账号决定；管理员始终可见全部 */
+var VIS={loaded:false,isAdmin:false,all:true,members:null};
 
 /* ---------- 鉴权 ---------- */
 var TOKEN="";
@@ -171,11 +173,19 @@ function applyProfiles(list){
   P={};
   (list||[]).forEach(function(prof,i){
     var name=prof.profile_name, hex=COLORS[i%COLORS.length];
-    P[name]={name:name,hex:hex,color:"color:"+hex,h:prof.height_cm,sex:prof.sex,age:prof.age,ref:prof.ref_weight,ha:prof.ha_user_id||""};
+    P[name]={name:name,hex:hex,color:"color:"+hex,h:prof.height_cm,sex:prof.sex,age:prof.age,ref:prof.ref_weight,ha:prof.ha_user_id||"",wecom:[]};
   });
 }
-function orderedKeys(){
+function visibleKeys(){
   var keys=Object.keys(P);
+  if(VIS.loaded && !VIS.all){
+    var allow=VIS.members||[];
+    keys=keys.filter(function(p){return allow.indexOf(p)>=0;});
+  }
+  return keys;
+}
+function orderedKeys(){
+  var keys=visibleKeys();
   if(MY_UID){
     var mine=keys.filter(function(p){return P[p].ha===MY_UID;});
     if(mine.length) return mine.concat(keys.filter(function(p){return P[p].ha!==MY_UID;}));
@@ -223,12 +233,25 @@ function loadData(){
     applyProfiles(d.current_profiles||[]);
     HA_USERS=d.ha_users||[];
     WECOM_BIND=d.wecom_bindings||{};
+    syncWec();
     HIST=d.history||{};
   });
 }
+function loadWhoami(){
+  if(!TOKEN) return Promise.resolve();
+  return fetch("/api/layout_companion/whoami",{headers:headers(),cache:"no-store"})
+    .then(function(r){ return r.ok?r.json():null; })
+    .then(function(j){
+      if(!j) return;
+      VIS.isAdmin=!!j.is_admin;
+      VIS.all=!!(j.is_admin||j.all_members);
+      VIS.members=j.is_admin?null:(j.members||[]);
+      VIS.loaded=true;
+    }).catch(function(){});
+}
 function refresh(){
   if(demo){ render(); return; }
-  Promise.all([loadStates(),loadData()]).then(render).catch(function(err){
+  Promise.all([loadStates(),loadData(),loadWhoami()]).then(render).catch(function(err){
     if(Object.keys(state).length===0){ makeDemo(); }
     render();
   });
@@ -356,15 +379,11 @@ function recordsCard(p){
 function wecomFor(name){
   return Object.keys(WECOM_BIND).filter(function(u){ return WECOM_BIND[u]===name; });
 }
+function syncWec(){
+  Object.keys(P).forEach(function(n){ P[n].wecom=wecomFor(n); });
+}
 function cfgRowHtml(m){
   var sex=m.sex==="female"?"female":"male";
-  var haOpts='<option value="">未绑定</option>'+HA_USERS.map(function(u){
-    return '<option value="'+esc(u.id)+'"'+(m.ha_user_id===u.id?" selected":"")+'>'+esc(u.name||u.id)+'</option>';
-  }).join("");
-  if(m.ha_user_id && !HA_USERS.some(function(u){return u.id===m.ha_user_id;})){
-    haOpts+='<option value="'+esc(m.ha_user_id)+'" selected>'+esc(m.ha_user_id)+'（已失效）</option>';
-  }
-  var wc=(m.wecom_users||[]).join(", ");
   return '<div class="cfgrow" data-cfgrow>'+
     '<div class="cfgfield"><label>姓名</label><input data-f="name" value="'+esc(m.name||"")+'" maxlength="20" placeholder="姓名"></div>'+
     '<div class="cfgfield"><label>性别</label><select data-f="sex"><option value="male"'+(sex==="male"?" selected":"")+'>男</option><option value="female"'+(sex==="female"?" selected":"")+'>女</option></select></div>'+
@@ -372,10 +391,6 @@ function cfgRowHtml(m){
     '<div class="cfgfield"><label>年龄</label><input data-f="age" type="number" inputmode="numeric" step="1" min="1" max="120" value="'+esc(m.age==null?"":m.age)+'"></div>'+
     '<div class="cfgfield"><label>参考体重 kg</label><input data-f="ref_weight" type="number" inputmode="decimal" step="0.1" min="2" max="300" placeholder="留空=不自动识别" value="'+esc(m.ref_weight==null?"":m.ref_weight)+'"></div>'+
     '<button type="button" class="cfgdel" data-cfgdel="1">删除</button>'+
-    '<div class="cfgbind">'+
-      '<div class="cfgfield"><label>绑定 HA 账户</label><select data-f="ha_user_id">'+haOpts+'</select></div>'+
-      '<div class="cfgfield"><label>绑定企业微信账户</label><input data-f="wecom_users" value="'+esc(wc)+'" placeholder="企微 UserID，多个用逗号分隔"></div>'+
-    '</div>'+
   '</div>';
 }
 function configView(){
@@ -387,7 +402,7 @@ function configView(){
       '<div id="cfgRows" class="cfgrows">'+(rows||'<div class="empty">暂无成员，点击下方添加</div>')+'</div>'+
       '<div class="cfgbar"><button type="button" class="cfgadd" id="cfgAdd">+ 添加成员</button><button type="button" class="cfgsave" id="cfgSave">保存配置</button></div>'+
       '<div class="cfgmsg'+msgCls+'" id="cfgMsg">'+esc(cfgNote.text||"")+'</div>'+
-      '<div class="note">参考体重用于自动识别（与读数相差 ±8 kg 内取最接近者，留空则只能手动选）。保存后立即生效；身高/性别/年龄的修改从保存时刻起影响后续测量，已有历史快照保持不变。改名或删除成员不会删除其历史测量数据，但旧成员记录将不再显示。<br>绑定 HA 账户后，该账户打开页面时对应成员的数据会优先排列；绑定企业微信账户后，测量推送会发送给对应企微用户（多个 UserID 用逗号分隔）。</div>'+
+      '<div class="note">参考体重用于自动识别（与读数相差 ±8 kg 内取最接近者，留空则只能手动选）。保存后立即生效；身高/性别/年龄的修改从保存时刻起影响后续测量，已有历史快照保持不变。改名或删除成员不会删除其历史测量数据，但旧成员记录将不再显示。<br>成员可见范围与企微推送订阅已迁至侧栏「<b>订阅中心</b>」，由管理员统一配置（每个 HA 账号可见的成员、每个企微 UserID 的推送订阅）。</div>'+
     '</div>'+
   '</div>';
 }
@@ -411,18 +426,10 @@ function collectProfiles(){
     if(isNaN(age)||age<1||age>120) return {err:name+"：年龄需在 1~120"};
     var ref=null;
     if(rw!==""){ ref=parseFloat(rw); if(isNaN(ref)||ref<2||ref>300) return {err:name+"：参考体重需在 2~300 kg"}; }
-    var ha=val("ha_user_id");
-    if(ha){
-      if(seenHa[ha]) return {err:"同一 HA 账户不能绑定多个成员（"+name+" 与 "+seenHa[ha]+"）"};
-      seenHa[ha]=name;
-    }
-    var wc=val("wecom_users").split(/[,，\s]+/).filter(Boolean), wcOut=[];
-    for(var j=0;j<wc.length;j++){
-      var uid=wc[j];
-      if(wcOut.indexOf(uid)>=0) continue;
-      if(seenWc[uid] && seenWc[uid]!==name) return {err:"企业微信账户 "+uid+" 同时绑定了 "+seenWc[uid]+" 和 "+name};
-      seenWc[uid]=name; wcOut.push(uid);
-    }
+    /* 绑定/订阅已迁至订阅中心；保存主档时原样保留旧字段，避免破坏兜底数据 */
+    var orig=P[name]||{};
+    var ha=orig.ha||"";
+    var wcOut=(orig.wecom||[]).slice();
     out.push({name:name,height_cm:h,sex:sex,age:age,ref_weight:ref,ha_user_id:ha||null,wecom_users:wcOut});
   }
   return {profiles:out};
@@ -447,7 +454,7 @@ function saveProfiles(){
       WECOM_BIND={};
       var wcByName={}; profiles.forEach(function(p){ wcByName[p.name]=p.wecom_users||[]; });
       (sr.profiles||profiles).forEach(function(p,i){
-        var hex=COLORS[i%COLORS.length]; P[p.name]={name:p.name,hex:hex,color:"color:"+hex,h:p.height_cm,sex:p.sex,age:p.age,ref:p.ref_weight,ha:p.ha_user_id||""}; if(!HIST[p.name]) HIST[p.name]=[];
+        var hex=COLORS[i%COLORS.length]; P[p.name]={name:p.name,hex:hex,color:"color:"+hex,h:p.height_cm,sex:p.sex,age:p.age,ref:p.ref_weight,ha:p.ha_user_id||"",wecom:(p.wecom_users||wcByName[p.name]||[]).slice()}; if(!HIST[p.name]) HIST[p.name]=[];
         (p.wecom_users||wcByName[p.name]||[]).forEach(function(u){ WECOM_BIND[u]=p.name; });
       });
       var extras=[];
@@ -505,13 +512,25 @@ function delRecord(id){
     .then(function(r){ if(!r.ok) throw new Error("HTTP "+r.status); refresh(); })
     .catch(function(e){ window.alert("删除失败："+e.message); });
 }
+function restrictedNotice(){
+  var who=MY_UNAME?("（"+esc(MY_UNAME)+"）"):"";
+  return '<div class="card"><div class="empty">当前账号'+who+'尚未订阅任何体脂秤成员<br>'+
+    '<span style="font-size:12px;color:var(--sub)">请联系管理员在「订阅中心」配置可见成员</span></div></div>';
+}
 function render(){
   var lu=sv(EID.lastUser), bat=num(EID.battery);
   document.getElementById("lastUser").innerHTML='<span class="dot '+(connected?"":"off")+'"></span>最近：<b>'+(lu||"—")+'</b>';
   document.getElementById("battery").textContent="电量 "+(bat==null?"—":Math.round(bat)+"%");
-  var tabs=[{k:"overview",t:"总览"}].concat(orderedKeys().map(function(p){return {k:p,t:P[p].name,c:P[p].hex};})).concat([{k:"config",t:"配置"}]);
+  var keys=orderedKeys();
+  if(cur!=="overview" && cur!=="config" && keys.indexOf(cur)<0) cur="overview";
+  var canConfig=!VIS.loaded||VIS.isAdmin;
+  if(cur==="config" && !canConfig) cur="overview";
+  var tabs=[{k:"overview",t:"总览"}].concat(keys.map(function(p){return {k:p,t:P[p].name,c:P[p].hex};}));
+  if(canConfig) tabs.push({k:"config",t:"配置"});
   document.getElementById("tabs").innerHTML=tabs.map(function(x){ return '<button data-k="'+esc(x.k)+'" class="'+(cur===x.k?"on":"")+'">'+(x.c?'<span class="cdot" style="background:'+x.c+'"></span>':'')+esc(x.t)+'</button>'; }).join("");
-  document.getElementById("body").innerHTML = cur==="overview"?overviewView():(cur==="config"?configView():(P[cur]?personView(cur):'<div class="empty">暂无数据</div>'));
+  var restricted = VIS.loaded && !VIS.all && keys.length===0;
+  document.getElementById("body").innerHTML = restricted ? restrictedNotice()
+    : (cur==="overview"?overviewView():(cur==="config"?configView():(P[cur]?personView(cur):'<div class="empty">暂无数据</div>')));
   Array.prototype.forEach.call(document.querySelectorAll("#tabs button"),function(b){ b.onclick=function(){ var k=b.dataset.k; if(k!==cur&&k==="config"){ cfgNote={text:"",err:false}; } cur=k; render(); }; });
   Array.prototype.forEach.call(document.querySelectorAll("[data-del]"),function(b){ b.onclick=function(ev){ ev.stopPropagation(); delRecord(b.dataset.del); }; });
   Array.prototype.forEach.call(document.querySelectorAll("[data-more]"),function(b){ b.onclick=function(){ var k=b.dataset.more; recOpen[k]=!recOpen[k]; render(); }; });

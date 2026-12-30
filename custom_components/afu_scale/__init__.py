@@ -26,7 +26,7 @@ PLATFORMS = [Platform.SELECT, Platform.SWITCH, Platform.BINARY_SENSOR, Platform.
 PANEL_URL_PATH = "scale-curves"
 PANEL_WEBCOMPONENT = "afu-scale-panel"
 PANEL_STATIC_URL = "/afu_scale_static"
-PANEL_VERSION = "1.5.0"
+PANEL_VERSION = "1.5.1"
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 
 

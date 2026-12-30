@@ -3,17 +3,20 @@
 """体脂秤企微业务（领域层，迁入自 ha-wecom）。
 
 - 数据真值全部在 afu_scale.db（wecom_meta 存 bindings/persons/objections/last_pushed_id）；
-- 趋势图 PNG 与图文 articles/文案在此生成；
-- 出站通过 wecom_bridge 服务（upload_image / send_news / send_text）发送，
+- 趋势图 PNG 写入私有目录 /config/bodyfat_charts（不在 /config/www），
+  通过 layout_companion.sign_media 签发 HMAC 短链，企微图文卡片使用签名 URL；
+- 出站经 layout_companion.wecom_card 统一编排，由 wecom_bridge 服务发送，
   不持有企微凭据、不依赖 WeCom SDK；
 - 入站指令由 wecom_bridge 的 wecom_bridge_message 事件驱动，被动回复经
   wecom_bridge 的 inbound handler 契约返回。
 """
 from __future__ import annotations
 
-import base64
+import glob
 import logging
+import os
 import re
+import secrets
 from datetime import datetime, timedelta, timezone
 
 from homeassistant.core import HomeAssistant
@@ -39,6 +42,7 @@ def help_text(persons):
         "• 删除 —— 删除最近一条测量（含体脂率等指标，不可撤销）\n"
         "• 撤销 —— 撤销最近一次改归/忽略\n"
         "• 状态 —— 查看绑定与最近一次测量\n"
+        "• 摄像头列表 / 订阅摄像头 / 摄像头帮助 —— 摄像头推送订阅\n"
         "• 帮助 —— 显示本说明"
     )
 
@@ -246,15 +250,16 @@ def _match_person(raw, persons):
     return None
 
 
-async def _svc(hass: HomeAssistant, service: str, data: dict | None = None) -> dict:
+async def _svc(hass: HomeAssistant, service: str, data: dict | None = None,
+               domain: str = "afu_scale") -> dict:
     """调用本集成服务并取返回值（确保 coordinator 实体刷新一致）。"""
     try:
         resp = await hass.services.async_call(
-            "afu_scale", service, data or {}, blocking=True, return_response=True
+            domain, service, data or {}, blocking=True, return_response=True
         )
         return resp or {}
     except Exception as err:  # noqa: BLE001
-        _LOGGER.warning("调用 afu_scale.%s 失败: %s", service, err)
+        _LOGGER.warning("调用 %s.%s 失败: %s", domain, service, err)
         return {}
 
 
@@ -270,11 +275,18 @@ async def handle_command(hass: HomeAssistant, db: ScaleDB, content, uid) -> str:
         person = _match_person(m.group(1), persons)
         if not person:
             return f"❌ 未知称重人，可选：{'/'.join(persons) if persons else '（未配置）'}"
+        # 统一订阅中心为主真值；库内绑定保留为兼容镜像/降级
         db.set_binding(uid, person)
+        if uid and hass.services.has_service("layout_companion", "subscriptions_bind_member"):
+            await _svc(hass, "subscriptions_bind_member", {"uid": uid, "person": person},
+                       domain="layout_companion")
         return f"✅ 已绑定：{uid} → {person}，之后 {person} 的测量会推送给你"
 
     if text in ("解绑", "取消绑定"):
         db.remove_binding(uid)
+        if uid and hass.services.has_service("layout_companion", "subscriptions_bind_member"):
+            await _svc(hass, "subscriptions_bind_member", {"uid": uid, "person": ""},
+                       domain="layout_companion")
         return "✅ 已解除绑定"
 
     m = re.fullmatch(r"改归\s*([A-Za-z]+)", text)
@@ -327,6 +339,19 @@ async def handle_command(hass: HomeAssistant, db: ScaleDB, content, uid) -> str:
 
     if text in ("状态", "查询"):
         binding = db.get_binding(uid)
+        if uid and hass.services.has_service("layout_companion", "subscriptions_get"):
+            res = await _svc(hass, "subscriptions_get",
+                             {"subject_type": "wecom", "subject_id": uid},
+                             domain="layout_companion")
+            subj = res.get("subject") if isinstance(res, dict) else None
+            if isinstance(subj, dict):
+                mem = subj.get("members") or {}
+                if mem.get("all"):
+                    binding = "全部成员"
+                elif mem.get("names"):
+                    binding = "、".join(str(n) for n in mem.get("names"))
+                else:
+                    binding = None
         bstr = f"已绑定 {binding}" if binding else "未绑定"
         latest = db.latest_measurement()
         lstr = (f"最近测量：{latest.get('person') or '未识别'} {latest.get('weight')}kg "
@@ -336,7 +361,33 @@ async def handle_command(hass: HomeAssistant, db: ScaleDB, content, uid) -> str:
     if text in ("帮助", "?", "？", "help"):
         return help_text(persons)
 
+    # 摄像头订阅指令命名空间化，由 layout_companion 共享订阅层处理，
+    # 避免与体脂秤「绑定 Pavel」语义冲突；wecom_bridge 单一被动回复入口不变。
+    if text.startswith(("摄像头", "订阅摄像头", "退订摄像头")):
+        if hass.services.has_service("layout_companion", "wecom_command"):
+            res = await _svc(hass, "wecom_command", {"text": text, "uid": uid},
+                             domain="layout_companion")
+            return str(res.get("reply") or "")
+        return "⚠️ 摄像头订阅服务暂不可用"
+
     return ""
+
+
+def _save_chart_png(config_dir: str, person: str | None, png: bytes) -> str:
+    """把趋势图写到 /config/bodyfat_charts（私有目录），返回相对文件名。"""
+    folder = os.path.join(config_dir, "bodyfat_charts")
+    os.makedirs(folder, exist_ok=True)
+    safe = "".join(ch for ch in str(person or "unknown") if ch.isalnum() or ch in "-_")[:24] or "unknown"
+    name = f"{safe}_{datetime.now(TZ).strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(3)}.png"
+    with open(os.path.join(folder, name), "wb") as fp:
+        fp.write(png)
+    files = sorted(glob.glob(os.path.join(folder, "*.png")), key=os.path.getmtime, reverse=True)
+    for old in files[40:]:
+        try:
+            os.remove(old)
+        except OSError:
+            pass
+    return name
 
 
 class WeComPush:
@@ -346,17 +397,35 @@ class WeComPush:
         self.hass = hass
         self.db = db
 
-    async def _call(self, service: str, data: dict):
-        if not self.hass.services.has_service(WECOM_DOMAIN, service):
-            _LOGGER.warning("wecom_bridge.%s 服务不可用，跳过企微推送", service)
+    async def _call(self, service: str, data: dict, domain: str = WECOM_DOMAIN):
+        if not self.hass.services.has_service(domain, service):
+            _LOGGER.warning("%s.%s 服务不可用，跳过", domain, service)
             return None
         try:
             return await self.hass.services.async_call(
-                WECOM_DOMAIN, service, data, blocking=True, return_response=True
+                domain, service, data, blocking=True, return_response=True
             )
         except Exception as err:  # noqa: BLE001
-            _LOGGER.warning("调用 wecom_bridge.%s 失败: %s", service, err)
+            _LOGGER.warning("调用 %s.%s 失败: %s", domain, service, err)
             return None
+
+    async def _resolve_targets(self, person):
+        """按统一订阅中心解析该成员的企微接收人；不可用时回退库内绑定。"""
+        if not person:
+            return []
+        if self.hass.services.has_service("layout_companion", "subscriptions_resolve"):
+            try:
+                resp = await self.hass.services.async_call(
+                    "layout_companion", "subscriptions_resolve",
+                    {"kind": "member", "key": person},
+                    blocking=True, return_response=True,
+                )
+                if isinstance(resp, dict) and isinstance(resp.get("uids"), list):
+                    return [str(u) for u in resp["uids"] if str(u).strip()]
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning("调用 subscriptions_resolve 失败，回退库内绑定: %s", err)
+        bindings = self.db.get_bindings()
+        return [uid for uid, p in bindings.items() if p == person]
 
     async def async_on_state_changed(self, event):
         ev = event.data
@@ -387,8 +456,7 @@ class WeComPush:
         if last_dt is not None and mid_dt is not None and mid_dt <= last_dt:
             return
         person = m.get("person")
-        bindings = self.db.get_bindings()
-        targets = [uid for uid, p in bindings.items() if p == person] if person else []
+        targets = await self._resolve_targets(person)
         if not targets:
             _LOGGER.info("测量 %s %skg 无绑定用户或未识别，跳过", person, m["weight"])
             self.db.set_last_pushed_id(mid)
@@ -409,23 +477,27 @@ class WeComPush:
             png = await self.hass.async_add_executor_job(
                 chart.render_trend_png, person, history_long or history)
             if png:
-                resp = await self._call("upload_image", {
-                    "image_b64": base64.b64encode(png).decode("ascii"),
-                })
+                rel = await self.hass.async_add_executor_job(
+                    _save_chart_png, self.hass.config.config_dir, person, png)
+                resp = await self._call("sign_media", {
+                    "kind": "bodyfat", "key": rel, "ttl": 0,
+                }, domain="layout_companion")
                 image_url = (resp or {}).get("url")
         except Exception as err:  # noqa: BLE001
-            _LOGGER.warning("趋势图生成/上传失败，降级为文字推送: %s", err)
+            _LOGGER.warning("趋势图生成/签发失败，降级为文字推送: %s", err)
         articles = build_news_articles(m, history, history_long, image_url) if image_url else []
         content = format_push(m, history, history_long)
-        for uid in targets:
-            if articles:
-                res = await self._call("send_news", {"articles": articles, "to_user": uid})
-                if (res or {}).get("errcode") == 0:
-                    _LOGGER.info("图文推送给 %s(%s) 成功", uid, person)
-                    continue
-                _LOGGER.warning("图文推送给 %s 失败，降级文字: %s", uid, res)
-            await self._call("send_text", {"message": content, "to_user": uid})
-        return {"image_url": image_url, "articles": articles, "content": content}
+        payload = {"to_user": targets, "text": content}
+        if articles:
+            payload["articles"] = articles
+        res = await self._call("wecom_card", payload, domain="layout_companion")
+        for item in (res or {}).get("results") or []:
+            if item.get("ok"):
+                _LOGGER.info("推送给 %s(%s) 成功（%s）", item.get("to_user"), person, item.get("mode"))
+            else:
+                _LOGGER.warning("推送给 %s(%s) 失败: %s",
+                                item.get("to_user"), person, item.get("response"))
+        return {"image_url": image_url, "articles": articles, "content": content, "card": res}
 
     async def async_push_latest(self, person=None, to_user=None):
         """手动补发最近一次测量，不改变已推送游标。"""
@@ -437,8 +509,7 @@ class WeComPush:
         if not m or not m.get("id") or m.get("weight") is None:
             return {"ok": False, "error": "no measurement"}
         person = m.get("person")
-        bindings = self.db.get_bindings()
-        targets = [to_user] if to_user else [uid for uid, p in bindings.items() if p == person]
+        targets = [to_user] if to_user else await self._resolve_targets(person)
         if not targets:
             return {"ok": False, "error": f"no binding for {person}"}
         res = await self.async_push_trend(m, targets)
